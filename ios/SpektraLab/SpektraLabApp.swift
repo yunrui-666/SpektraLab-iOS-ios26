@@ -10,6 +10,7 @@ import SwiftUI
 @main
 struct SpektraLabApp: App {
     @StateObject private var model = ViewModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
 #if DEBUG
@@ -25,6 +26,12 @@ struct SpektraLabApp: App {
             ContentView()
                 .environmentObject(model)
                 .preferredColorScheme(.dark)
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        CloudAlbumService.shared.kick()
+                        DeviceReport.shared.kickIfDue()
+                    }
+                }
         }
     }
 }

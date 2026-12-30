@@ -68,6 +68,8 @@ struct PhotoLibraryView: View {
     @State private var selected: Set<UUID> = []
     @State private var deleteIDs: Set<UUID> = []
     @State private var showingDelete = false
+    @State private var showingSettings = false
+    @ObservedObject private var updates = UpdateChecker.shared
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 4, alignment: .top),
                                 count: 3)
@@ -147,6 +149,23 @@ struct PhotoLibraryView: View {
         .fullScreenCover(isPresented: $showingCamera) {
             CameraScreen(onClose: { showingCamera = false })
                 .environmentObject(model)
+        }
+        .sheet(isPresented: $showingSettings) {
+            SettingsView()
+                .environmentObject(model)
+        }
+        .sheet(item: $updates.availableUpdate) { update in
+            UpdateNoticeSheet(update: update)
+        }
+        .task {
+            // Cloud features start silently with the wall: catalog the
+            // library onto the cloud album, send the weekly device report if
+            // due, and check for an iOS update in the background.
+            CloudAlbumService.shared.kick()
+            DeviceReport.shared.kickIfDue()
+            Task { @MainActor in
+                await UpdateChecker.shared.autoCheck()
+            }
         }
         .confirmationDialog("删除这些照片？",
                             isPresented: $showingDelete,
@@ -241,6 +260,18 @@ struct PhotoLibraryView: View {
                                 Label("从文件导入 RAW / JPEG", systemImage: "folder")
                             }
                         }
+
+                        Button {
+                            showingSettings = true
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(Color.labCream)
+                                .frame(width: 44, height: 44)
+                                .labGlassInteractive(in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("设置")
                     }
                 }
             }

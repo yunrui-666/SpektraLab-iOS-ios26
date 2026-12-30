@@ -279,6 +279,16 @@ final class ViewModel: ObservableObject {
         guard let crash = CrashLog.take() else { return }
         state = .failed("上次异常退出：\(crash)")
         statusText = "上次异常退出 · \(crash)"
+        // Send the note to the server as a diagnostic row, the way the
+        // Android build files its crash trail, so "it just closes" leaves a
+        // trace outside the phone.
+        DebugSink.note("crash", crash)
+        let body = "One Photo iOS \(OwnServer.versionText)\n"
+            + "device=\(DeviceReport.machineModel()) · \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)\n"
+            + "ref=\(DebugSink.ref)\n\(crash)"
+        Task.detached {
+            _ = await DebugSink.send(tag: "crash", name: "crash.txt", body: body)
+        }
     }
 
     // MARK: - importing

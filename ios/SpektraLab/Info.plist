@@ -29,17 +29,24 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.2.0</string>
+	<string>1.3.0</string>
 	<key>CFBundleVersion</key>
-	<string>6</string>
+	<string>7</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>26.0</string>
 	<key>NSCameraUsageDescription</key>
 	<string>One Photo 需要使用相机来拍摄照片，并冲洗成胶片效果。</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>One Photo 需要保存你冲洗出的照片到相册。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>One Photo 需要读取相册，以便在 Wi‑Fi 下把原图自动备份到你的云端相册。</string>
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>
