@@ -13,7 +13,9 @@ struct StockArtwork: View {
     var body: some View {
         GeometryReader { proxy in
             Group {
-                if stock.support == .paper {
+                if stock.id == StockCatalog.noEffectID {
+                    NoEffectArtwork(size: proxy.size)
+                } else if stock.support == .paper {
                     PaperPackArtwork(stock: stock, size: proxy.size)
                 } else {
                     FilmCanisterArtwork(stock: stock, size: proxy.size)
@@ -21,6 +23,27 @@ struct StockArtwork: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// The tile for "no effect": a plain frame with a slashed circle, so it
+/// reads as the photo itself rather than one of the film canisters.
+private struct NoEffectArtwork: View {
+    let size: CGSize
+
+    var body: some View {
+        let side = min(size.width, size.height)
+        RoundedRectangle(cornerRadius: side * 0.16, style: .continuous)
+            .fill(Color.white.opacity(0.06))
+            .overlay {
+                RoundedRectangle(cornerRadius: side * 0.16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+            }
+            .overlay {
+                Image(systemName: "circle.slash")
+                    .font(.system(size: side * 0.40, weight: .semibold))
+                    .foregroundStyle(Color.labCream.opacity(0.88))
+            }
     }
 }
 

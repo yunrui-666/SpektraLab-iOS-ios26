@@ -110,6 +110,7 @@ final class CameraController: NSObject, ObservableObject {
         configured = true
         applyDefaultZoom()
         isReady = true
+        applyConnectionOrientation()
         let box = sessionBox
         Task.detached(priority: .userInitiated) { box.start() }
     }
@@ -151,7 +152,6 @@ final class CameraController: NSObject, ObservableObject {
             return false
         }
         session.beginConfiguration()
-        defer { session.commitConfiguration() }
         session.sessionPreset = .photo
 
         for input in session.inputs {
@@ -160,11 +160,13 @@ final class CameraController: NSObject, ObservableObject {
         do {
             let input = try AVCaptureDeviceInput(device: device)
             guard session.canAddInput(input) else {
+                session.commitConfiguration()
                 errorMessage = "无法添加相机输入"
                 return false
             }
             session.addInput(input)
         } catch {
+            session.commitConfiguration()
             errorMessage = "相机初始化失败：\(error.localizedDescription)"
             return false
         }
@@ -172,6 +174,7 @@ final class CameraController: NSObject, ObservableObject {
 
         if !outputsAttached {
             guard session.canAddOutput(photoOutput) else {
+                session.commitConfiguration()
                 errorMessage = "无法添加照片输出"
                 return false
             }
@@ -179,6 +182,7 @@ final class CameraController: NSObject, ObservableObject {
             photoOutput.maxPhotoQualityPrioritization = .quality
 
             guard session.canAddOutput(videoOutput) else {
+                session.commitConfiguration()
                 errorMessage = "无法添加取景输出"
                 return false
             }
@@ -190,21 +194,40 @@ final class CameraController: NSObject, ObservableObject {
             session.addOutput(videoOutput)
             outputsAttached = true
         }
-        if let connection = photoOutput.connection(with: .video),
-           connection.isVideoRotationAngleSupported(90) {
-            connection.videoRotationAngle = 90
-        }
-        if let connection = videoOutput.connection(with: .video),
-           connection.isVideoRotationAngleSupported(90) {
-            connection.videoRotationAngle = 90
-        }
 
         configureZoomStops(for: device)
         hasFlash = device.hasFlash
         facing = position
         renderer.setMirrored(position == .front)
         errorMessage = nil
+        session.commitConfiguration()
+
+        // The commit above creates the new input's output connections. The
+        // portrait angle has to be applied to *those* connections: setting it
+        // inside the configuration block while a session is already running
+        // can leave the freshly switched front connection at 0°, which is
+        // why the selfie preview arrived sideways.
+        applyConnectionOrientation()
         return true
+    }
+
+    /// Keep both outputs upright in portrait. Called after every commit (and
+    /// again once the session is running), with a legacy orientation
+    /// fallback for connections whose angle API does not accept 90°.
+    private func applyConnectionOrientation() {
+        let connections = [photoOutput.connection(with: .video),
+                           videoOutput.connection(with: .video)].compactMap { $0 }
+        for connection in connections {
+            if connection.isVideoRotationAngleSupported(90) {
+                connection.videoRotationAngle = 90
+            } else if connection.isVideoOrientationSupported {
+                connection.videoOrientation = .portrait
+            }
+            if connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = false
+            }
+        }
     }
 
     private func configureZoomStops(for device: AVCaptureDevice) {

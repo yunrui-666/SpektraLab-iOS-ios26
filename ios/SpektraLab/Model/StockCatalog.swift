@@ -65,6 +65,12 @@ struct Stock: Identifiable, Hashable, Sendable {
 
 /// Every stock the bundle carries.
 struct StockCatalog: Sendable {
+    /// The editor's "no effect" choice: show and export the photograph as
+    /// shot, without developing it through a film profile.
+    static let noEffectID = "none"
+    static let noEffectStock = Stock(id: noEffectID, name: "无效果", support: .film,
+                                     type: .negative, monochrome: false, coverURL: nil)
+
     let films: [Stock]
     let papers: [Stock]
     let slides: [Stock]

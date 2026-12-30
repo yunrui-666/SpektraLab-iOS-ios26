@@ -107,12 +107,16 @@ final class ViewModel: ObservableObject {
     var films: [Stock] { catalog.films + catalog.slides }
     var papers: [Stock] { catalog.papers }
 
+    var isNoEffect: Bool { filmStock == StockCatalog.noEffectID }
+
     var currentFilmName: String {
-        films.first { $0.id == filmStock }?.name ?? filmStock
+        if filmStock == StockCatalog.noEffectID { return StockCatalog.noEffectStock.name }
+        return films.first { $0.id == filmStock }?.name ?? filmStock
     }
 
     var currentPaperName: String {
-        papers.first { $0.id == printStock }?.name ?? printStock
+        if filmStock == StockCatalog.noEffectID { return "原始照片" }
+        return papers.first { $0.id == printStock }?.name ?? printStock
     }
 
     var selectedGate: FilmGate {
@@ -201,6 +205,8 @@ final class ViewModel: ObservableObject {
     private var renderInFlight = false
     private var needsRender = false
     private var paramsDirty = false
+    /// Preview texture for the "无效果" choice, bypassing the engine.
+    private var noEffectTexture: MTLTexture?
     /// The recipe the editor opened with. `closeEditor` compares against it so
     /// merely viewing a photo does not mark it as edited.
     private var editingBaseRecipe: PhotoRecipe?
@@ -349,11 +355,15 @@ final class ViewModel: ObservableObject {
         await importFiles(from: [url])
     }
 
-    /// File a camera capture on the wall with the film picked in the camera.
-    /// The shot stays un-developed on the wall — the engine only runs when a
-    /// person taps the photo — so taking a picture never develops it twice.
+    /// File a camera capture and go straight back to the editor (the wash),
+    /// with the film picked in the camera as the default. The editor's first
+    /// render is the only development pass for the shot.
     func importCapturedPhoto(data: Data, filmStock stock: String) async {
         guard libraryBusy == nil else { return }
+        guard engine != nil else {
+            libraryMessage = "引擎还在准备，请稍后再试"
+            return
+        }
         guard !data.isEmpty else { return }
         libraryBusy = "正在保存拍摄的照片…"
         do {
@@ -365,9 +375,11 @@ final class ViewModel: ObservableObject {
                                                          in: engine?.resources ?? SpektraEngine.defaultResources()) {
                     library[index].recipe.printStock = paired
                 }
+                library[index].isEdited = true
             }
             saveLibraryManifest()
             libraryBusy = nil
+            await openLibraryPhoto(id)
         } catch {
             libraryBusy = nil
             libraryMessage = "拍摄的照片保存失败：\(error.localizedDescription)"
@@ -413,6 +425,7 @@ final class ViewModel: ObservableObject {
     private func loadPhoto(data: Data, typeHint: UTType?, name: String) async throws {
         sourceGeneration &+= 1
         effectReloadNeeded = false
+        noEffectTexture = nil
         originalData = data
         originalTypeHint = typeHint
         let decoded = try ImageDecoder.decode(data: data,
@@ -562,7 +575,8 @@ final class ViewModel: ObservableObject {
     /// are filled from the catalogue by `normalizedParams`.
     private func apply(_ recipe: PhotoRecipe) {
         params = recipe.normalizedParams
-        filmStock = films.contains { $0.id == recipe.filmStock }
+        filmStock = recipe.filmStock == StockCatalog.noEffectID
+            || films.contains { $0.id == recipe.filmStock }
             ? recipe.filmStock : StockCatalog.defaultFilm
         printStock = papers.contains { $0.id == recipe.printStock }
             ? recipe.printStock : StockCatalog.defaultPaper
@@ -720,8 +734,14 @@ final class ViewModel: ObservableObject {
     /// is set to the thumbnail size, so this is a lookup-sized render rather
     /// than a full live-tier one per photo.
     private func renderThumbnail(for photo: LibraryPhoto, recipe: PhotoRecipe) async throws -> UIImage {
-        guard let engine else { throw EngineError.failed(status: -1, message: "引擎没有启动") }
         let data = try Data(contentsOf: originalURL(for: photo), options: [.mappedIfSafe])
+        if recipe.filmStock == StockCatalog.noEffectID {
+            guard let cg = Self.originalCGImage(data: data, maxLongEdge: 1400) else {
+                throw EngineError.failed(status: -1, message: "解码结果为空")
+            }
+            return LibraryThumbnail.downscale(cg)
+        }
+        guard let engine else { throw EngineError.failed(status: -1, message: "引擎没有启动") }
         let hintID = photo.typeIdentifier
         let decoded = try await Task.detached(priority: .userInitiated) {
             try ImageDecoder.decode(data: data,
@@ -765,6 +785,13 @@ final class ViewModel: ObservableObject {
         guard let engine else { throw EngineError.failed(status: -1, message: "引擎没有启动") }
         frame = decoded
         sourceSize = CGSize(width: decoded.width, height: decoded.height)
+
+        // "无效果" never opens an engine session: the canvas shows the
+        // photograph itself, untouched by any film profile.
+        if filmStock == StockCatalog.noEffectID {
+            await renderNow()
+            return
+        }
 
         // Open with the current stocks and parameters, so the first preview
         // already shows what the user chose.
@@ -946,6 +973,11 @@ final class ViewModel: ObservableObject {
     /// The film changed: reopen, because the stock is a session-level choice.
     func filmChanged(_ stock: String) {
         filmStock = stock
+        if stock == StockCatalog.noEffectID {
+            paramsDirty = false
+            scheduleRender()
+            return
+        }
         // Offer the paper that goes with this film, if the engine has a
         // preview table paired with it.
         if let paired = StockCatalog.pairedPaper(forFilm: stock, in: engine?.resources ?? SpektraEngine.defaultResources()) {
@@ -1030,6 +1062,11 @@ final class ViewModel: ObservableObject {
 
         state = .rendering
 
+        if filmStock == StockCatalog.noEffectID {
+            renderNoEffect(device: engine.device, renderer: renderer)
+            return
+        }
+
         do {
             let dirty = paramsDirty
             let changed = currentEngineDelta()
@@ -1074,6 +1111,10 @@ final class ViewModel: ObservableObject {
     func exportToPhotos() async {
         guard let engine, let originalData else {
             statusText = "还没有可导出的照片"
+            return
+        }
+        if filmStock == StockCatalog.noEffectID {
+            await exportOriginal()
             return
         }
         state = .importing
@@ -1128,6 +1169,106 @@ final class ViewModel: ObservableObject {
         }
     }
 
+    // MARK: - no-effect (raw photograph) preview & export
+
+    /// Draw the photograph itself on the canvas, skipping the film engine.
+    private func renderNoEffect(device: MTLDevice, renderer: CanvasRenderer) {
+        if noEffectTexture == nil, let data = originalData {
+            noEffectTexture = Self.makeOriginalTexture(device: device, data: data,
+                                                       maxLongEdge: ImageDecoder.previewLongEdge)
+        }
+        guard let texture = noEffectTexture else {
+            state = .failed("无法读取原始照片")
+            statusText = "无法读取原始照片"
+            return
+        }
+        renderer.setTexture(texture)
+        renderedTexture = texture
+        renderIdentity = UUID().uuidString
+        lastRenderMs = 0
+        state = .ready
+        statusText = "无效果 · 原始照片"
+    }
+
+    /// Export the photograph untouched when "无效果" is selected.
+    private func exportOriginal() async {
+        guard let data = originalData else {
+            statusText = "还没有可导出的照片"
+            return
+        }
+        state = .importing
+        statusText = "正在导出原始照片…"
+        do {
+            let boxed: CGImageBox = try await Task.detached(priority: .userInitiated) {
+                CGImageBox(image: Self.originalCGImage(data: data, maxLongEdge: nil))
+            }.value
+            guard let cgImage = boxed.image else { throw ExportError.encodingFailed }
+            let jpegURL = try await Task.detached(priority: .userInitiated) {
+                try Self.writeJPEG(from: cgImage)
+            }.value
+            try await PhotoLibrary.saveJPEG(at: jpegURL)
+            statusText = String(format: "已导出原始照片 %d×%d 到相册", cgImage.width, cgImage.height)
+            state = .ready
+        } catch {
+            state = .failed(error.localizedDescription)
+            statusText = "导出失败"
+        }
+    }
+
+    /// Decode the photograph at `maxLongEdge` (or full size when nil), with
+    /// its EXIF orientation baked in. CoreGraphics does the colour management
+    /// to sRGB; no film engine is involved.
+    private nonisolated static func originalCGImage(data: Data, maxLongEdge: Int?) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        var maxPixel = maxLongEdge ?? 0
+        if maxPixel == 0,
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+            let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+            maxPixel = max(w, h)
+        }
+        var options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        if maxPixel > 0 { options[kCGImageSourceThumbnailMaxPixelSize] = maxPixel }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    /// Turn the original photograph into a BGRA texture the canvas can draw:
+    /// sRGB encoded, aspect fit, zoomable like any other preview.
+    private nonisolated static func makeOriginalTexture(device: MTLDevice, data: Data,
+                                                        maxLongEdge: Int) -> MTLTexture? {
+        guard let cg = originalCGImage(data: data, maxLongEdge: maxLongEdge) else { return nil }
+        let width = cg.width
+        let height = cg.height
+        guard width > 0, height > 0 else { return nil }
+        let bytesPerRow = width * 4
+        var buffer = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.noneSkipFirst.rawValue
+            | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let context = CGContext(data: &buffer, width: width, height: height,
+                                      bitsPerComponent: 8, bytesPerRow: bytesPerRow,
+                                      space: colorSpace, bitmapInfo: info) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+                                                                  width: width, height: height,
+                                                                  mipmapped: false)
+        descriptor.usage = [.shaderRead]
+        descriptor.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+        buffer.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                texture.replace(region: MTLRegionMake2D(0, 0, width, height),
+                                mipmapLevel: 0, withBytes: base, bytesPerRow: bytesPerRow)
+            }
+        }
+        return texture
+    }
+
     /// Write the engine's 16-bit sRGB image as a JPEG.
     ///
     /// `cgImage` already owns the engine rows through its data provider, so
@@ -1163,6 +1304,12 @@ final class ViewModel: ObservableObject {
 /// The `importedContentType:` label is the one this SDK expects; the older
 /// `importedAs:` is not a parameter of `DataRepresentation` any more, and
 /// writing it is a compile error rather than a deprecation.
+/// Carries a decoded CGImage out of a detached task under Swift 6's
+/// sendability checks.
+private struct CGImageBox: @unchecked Sendable {
+    let image: CGImage?
+}
+
 struct PickedImageData: Transferable {
     let data: Data
 

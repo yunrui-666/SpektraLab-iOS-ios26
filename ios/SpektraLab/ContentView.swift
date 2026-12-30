@@ -519,7 +519,7 @@ struct EditorView: View {
                     .buttonStyle(.plain)
                 }
                 Spacer()
-                Text(deck == .film ? "\(model.films.count) 款"
+                Text(deck == .film ? "\(model.films.count + 1) 款"
                      : deck == .paper ? "\(model.papers.count) 款" : "")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
@@ -547,7 +547,7 @@ struct EditorView: View {
     private var deckContent: some View {
         switch deck {
         case .film:
-            stockStrip(model.films, selected: model.filmStock) { model.filmChanged($0) }
+            stockStrip([StockCatalog.noEffectStock] + model.films, selected: model.filmStock) { model.filmChanged($0) }
         case .paper:
             stockStrip(model.papers, selected: model.printStock) { model.paperChanged($0) }
         case .adjust:
@@ -908,6 +908,7 @@ struct StockTile: View {
     }
 
     private var typeLabel: String {
+        if stock.id == StockCatalog.noEffectID { return "原片" }
         if stock.support == .paper { return "相纸" }
         return stock.type == .positive ? "反转片" : "负片"
     }
