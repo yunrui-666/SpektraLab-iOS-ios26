@@ -63,6 +63,7 @@ struct PhotoLibraryView: View {
     @EnvironmentObject private var model: ViewModel
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var showingFileImporter = false
+    @State private var showingCamera = false
     @State private var selecting = false
     @State private var selected: Set<UUID> = []
     @State private var deleteIDs: Set<UUID> = []
@@ -143,6 +144,16 @@ struct PhotoLibraryView: View {
             guard case .success(let urls) = result else { return }
             Task { @MainActor in await model.importFiles(from: urls) }
         }
+        .fullScreenCover(isPresented: $showingCamera) {
+            CameraCaptureView(
+                onCapture: { image in
+                    showingCamera = false
+                    Task { @MainActor in await model.importCapturedPhoto(image) }
+                },
+                onCancel: { showingCamera = false }
+            )
+            .ignoresSafeArea()
+        }
         .confirmationDialog("删除这些照片？",
                             isPresented: $showingDelete,
                             titleVisibility: .visible) {
@@ -204,6 +215,20 @@ struct PhotoLibraryView: View {
                     }
 
                     if !selecting {
+                        if CameraCaptureView.isAvailable {
+                            Button {
+                                showingCamera = true
+                            } label: {
+                                Image(systemName: "camera")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(Color.labCream)
+                                    .frame(width: 44, height: 44)
+                                    .labGlassInteractive(in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("拍摄照片")
+                        }
+
                         PhotosPicker(selection: $pickerItems,
                                      maxSelectionCount: 100,
                                      matching: .images) {
@@ -725,7 +750,7 @@ struct PhotoLibraryView: View {
                     .font(.title2.weight(.semibold))
                     .tracking(-0.3)
                     .foregroundStyle(Color.labCream)
-                Text("点开一张开始调色，返回后就是照片墙。\n长按照片复制配方，多选后一键粘贴。")
+                Text("拍一张，或在相册里挑一组照片。\n点开就是暗房冲洗，返回后留在照片墙。")
                     .font(.footnote)
                     .foregroundStyle(Color.labCream.opacity(0.44))
                     .multilineTextAlignment(.center)
@@ -733,15 +758,29 @@ struct PhotoLibraryView: View {
             }
 
             VStack(spacing: 10) {
+                if CameraCaptureView.isAvailable {
+                    Button {
+                        showingCamera = true
+                    } label: {
+                        Label("拍一张照片", systemImage: "camera.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
+                            .foregroundStyle(.white)
+                            .labGlassTint(Color.labRed.opacity(0.30), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 PhotosPicker(selection: $pickerItems,
                              maxSelectionCount: 100,
                              matching: .images) {
                     Label("从相册添加照片", systemImage: "photo.on.rectangle.angled")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.labCream.opacity(0.86))
                         .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .foregroundStyle(.white)
-                        .labGlassTint(Color.labRed.opacity(0.16), in: Capsule())
+                        .frame(height: 46)
+                        .labGlassInteractive(in: Capsule())
                 }
                 .tint(Color.labCream)
 

@@ -36,6 +36,8 @@
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>26.0</string>
+	<key>NSCameraUsageDescription</key>
+	<string>One Photo 需要使用相机来拍摄照片，并冲洗成胶片效果。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>One Photo 需要保存你冲洗出的照片到相册。</string>
 	<key>UIDeviceFamily</key>
