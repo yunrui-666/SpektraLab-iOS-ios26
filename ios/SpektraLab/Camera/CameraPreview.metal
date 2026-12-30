@@ -1,7 +1,8 @@
 //  CameraPreview.metal — the live viewfinder.
 //
 //  Draws the camera's frame through the selected film's 3D LUT: one
-//  full-screen triangle, aspect-fill sampling, optional front-camera mirror.
+//  full-screen triangle, aspect-fill sampling, optional 90° rotation for the
+//  sensor's native landscape buffers and optional front-camera mirror.
 //  Compiled by Xcode into the app's default metallib (same lane as
 //  Canvas.metal, separate from the engine's safe-math kernels).
 
@@ -12,7 +13,10 @@ using namespace metal;
 /// byte for byte (32 bytes).
 struct CameraPreviewUniforms {
     float2 uvScale;
-    float2 padding;
+    /// x: 1 when the delivered frame is the sensor's landscape buffer and
+    /// must be rotated 90° clockwise to stand upright in portrait; 0 when
+    /// AVFoundation already handed us a portrait frame.
+    float2 flags;
     float mirror;
     float useLUT;
     float lutSize;
@@ -41,11 +45,21 @@ fragment float4 cameraPreviewFragment(CameraPreviewVertexOut in [[stage_in]],
                                       sampler camSampler [[sampler(0)]],
                                       sampler lutSampler [[sampler(1)]],
                                       constant CameraPreviewUniforms& u [[buffer(0)]]) {
-    float2 raw = clamp(in.uv, 0.0, 1.0);
+    // Everything below happens in upright display space (s right, t down):
+    // aspect-fill crop first, then mirror, then map onto the sensor buffer.
+    float2 st = clamp(in.uv, 0.0, 1.0);
+    st = 0.5 + (st - 0.5) * u.uvScale;
+    st = clamp(st, 0.0, 1.0);
     if (u.mirror > 0.5) {
-        raw.x = 1.0 - raw.x;
+        st.x = 1.0 - st.x;
     }
-    float2 uv = 0.5 + (raw - 0.5) * u.uvScale;
+    float2 uv = st;
+    if (u.flags.x > 0.5) {
+        // Landscape sensor buffer -> portrait: rotate 90° clockwise.
+        // Upright (s, t) samples buffer (u = t, v = 1 - s), which also makes
+        // the front camera's raw buffer stand upright before mirroring.
+        uv = float2(st.y, 1.0 - st.x);
+    }
     float4 color = camera.sample(camSampler, uv);
     float3 rgb = color.rgb;
     if (u.useLUT > 0.5) {

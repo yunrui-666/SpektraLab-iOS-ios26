@@ -10,6 +10,7 @@ import AVFoundation
 import Combine
 import CoreMedia
 import CoreVideo
+import ImageIO
 import UIKit
 
 /// One frame taken by the in-app camera, ready to be filed on the wall.
@@ -211,23 +212,85 @@ final class CameraController: NSObject, ObservableObject {
         return true
     }
 
-    /// Keep both outputs upright in portrait. Called after every commit (and
-    /// again once the session is running), with a legacy orientation
-    /// fallback for connections whose angle API does not accept 90°.
+    /// Portrait orientation for the stills, native buffers for the viewfinder.
+    ///
+    /// The photo connection is rotated 90° so JPEGs come back upright, and
+    /// front stills are mirrored to match the viewfinder. The video
+    /// connection is deliberately pinned to 0° (the sensor's native landscape
+    /// buffers): the preview shader rotates 90° clockwise and mirrors on its
+    /// own. Rotating the preview connection proved unreliable for the front
+    /// camera — the connection re-created by a flip on a running session
+    /// silently stayed at 0°, which is what left the selfie viewfinder
+    /// sideways.
     private func applyConnectionOrientation() {
-        let connections = [photoOutput.connection(with: .video),
-                           videoOutput.connection(with: .video)].compactMap { $0 }
-        for connection in connections {
-            if connection.isVideoRotationAngleSupported(90) {
-                connection.videoRotationAngle = 90
-            } else if connection.isVideoOrientationSupported {
-                connection.videoOrientation = .portrait
+        if let photo = photoOutput.connection(with: .video) {
+            if photo.isVideoRotationAngleSupported(90) {
+                photo.videoRotationAngle = 90
+            } else if photo.isVideoOrientationSupported {
+                photo.videoOrientation = .portrait
             }
-            if connection.isVideoMirroringSupported {
-                connection.automaticallyAdjustsVideoMirroring = false
-                connection.isVideoMirrored = false
+            if photo.isVideoMirroringSupported {
+                photo.automaticallyAdjustsVideoMirroring = false
+                photo.isVideoMirrored = facing == .front
             }
         }
+        if let video = videoOutput.connection(with: .video) {
+            if video.isVideoRotationAngleSupported(0) {
+                video.videoRotationAngle = 0
+            }
+            if video.isVideoMirroringSupported {
+                video.automaticallyAdjustsVideoMirroring = false
+                video.isVideoMirrored = false
+            }
+        }
+    }
+
+    /// Re-orients a captured JPEG so the darkroom always receives an upright
+    /// portrait frame. The connection's 90° rotation is normally baked into
+    /// the photo already; if a connection dropped it, the still arrives
+    /// landscape (or with a non-up EXIF orientation) and is redrawn here.
+    private static func uprightJPEG(from data: Data) -> Data {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return data
+        }
+        let exif = (properties[kCGImagePropertyOrientation] as? UInt32) ?? 1
+        if exif == 1, cgImage.width <= cgImage.height {
+            return data
+        }
+        let orientation: UIImage.Orientation
+        switch exif {
+        case 2: orientation = .upMirrored
+        case 3: orientation = .down
+        case 4: orientation = .downMirrored
+        case 5: orientation = .leftMirrored
+        case 6: orientation = .right
+        case 7: orientation = .rightMirrored
+        case 8: orientation = .left
+        default: orientation = .up
+        }
+        let upright = UIImage(cgImage: cgImage, scale: 1, orientation: orientation)
+        let size = upright.size
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let normalised: UIImage
+        if size.height >= size.width {
+            normalised = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                upright.draw(in: CGRect(origin: .zero, size: size))
+            }
+        } else {
+            // The connection's rotation did not reach the still: the sensor's
+            // native landscape frame needs 90° clockwise to stand upright.
+            let rotatedSize = CGSize(width: size.height, height: size.width)
+            normalised = UIGraphicsImageRenderer(size: rotatedSize, format: format).image { context in
+                context.cgContext.translateBy(x: rotatedSize.width, y: 0)
+                context.cgContext.rotate(by: .pi / 2)
+                upright.draw(in: CGRect(origin: .zero, size: size))
+            }
+        }
+        return normalised.jpegData(compressionQuality: 0.95) ?? data
     }
 
     private func configureZoomStops(for device: AVCaptureDevice) {
@@ -460,8 +523,10 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
             return
         }
         Task { @MainActor [weak self] in
-            self?.isCapturing = false
-            self?.shot = CameraShot(data: data)
+            guard let self else { return }
+            let upright = Self.uprightJPEG(from: data)
+            self.isCapturing = false
+            self.shot = CameraShot(data: upright)
         }
     }
 }

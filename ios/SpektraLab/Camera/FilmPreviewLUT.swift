@@ -70,71 +70,79 @@ private struct FilmLook {
         }
         switch Self.family(of: id, slide: stock.type == .positive) {
         case .portra:
-            contrast = 0.13; lift = 0.012; saturation = 0.96; warmth = 0.022
-            shadowTone = SIMD3<Float>(0.004, 0.004, 0.006)
-            highlightTone = SIMD3<Float>(0.012, 0.006, -0.008)
+            // Creamy skin, warm highlights, faintly cool lifted shadows.
+            contrast = 0.34; lift = 0.030; saturation = 0.93; warmth = 0.070
+            shadowTone = SIMD3<Float>(0.010, 0.006, 0.024)
+            highlightTone = SIMD3<Float>(0.055, 0.028, -0.026)
         case .portra800:
-            contrast = 0.16; lift = 0.010; saturation = 0.98; warmth = 0.028
-            shadowTone = SIMD3<Float>(0.004, 0.002, 0.008)
-            highlightTone = SIMD3<Float>(0.012, 0.006, -0.008)
+            contrast = 0.38; lift = 0.028; saturation = 0.96; warmth = 0.080
+            shadowTone = SIMD3<Float>(0.012, 0.004, 0.028)
+            highlightTone = SIMD3<Float>(0.060, 0.030, -0.028)
         case .portra800Push:
-            contrast = 0.22; lift = 0.008; saturation = 1.0; warmth = 0.032
-            shadowTone = SIMD3<Float>(0.006, 0.002, 0.008)
-            highlightTone = SIMD3<Float>(0.014, 0.006, -0.008)
+            contrast = 0.46; lift = 0.020; saturation = 1.04; warmth = 0.090
+            shadowTone = SIMD3<Float>(0.016, 0.004, 0.030)
+            highlightTone = SIMD3<Float>(0.065, 0.032, -0.030)
         case .gold:
-            contrast = 0.17; lift = 0.009; saturation = 1.07; warmth = 0.045
-            shadowTone = SIMD3<Float>(0.0, 0.004, 0.004)
-            highlightTone = SIMD3<Float>(0.020, 0.012, -0.012)
+            // Golden yellow cast and punchy mids.
+            contrast = 0.40; lift = 0.026; saturation = 1.12; warmth = 0.110
+            shadowTone = SIMD3<Float>(0.004, 0.016, 0.022)
+            highlightTone = SIMD3<Float>(0.070, 0.042, -0.040)
         case .ultramax:
-            contrast = 0.20; lift = 0.008; saturation = 1.14; warmth = 0.020
-            shadowTone = SIMD3<Float>(-0.004, 0.0, 0.008)
-            highlightTone = SIMD3<Float>(0.012, 0.006, -0.008)
+            contrast = 0.44; lift = 0.022; saturation = 1.22; warmth = 0.045
+            shadowTone = SIMD3<Float>(0.004, 0.008, 0.032)
+            highlightTone = SIMD3<Float>(0.048, 0.024, -0.024)
         case .ektar:
-            contrast = 0.22; lift = 0.006; saturation = 1.20; warmth = 0.0
-            shadowTone = SIMD3<Float>(-0.004, -0.002, 0.012)
-            highlightTone = SIMD3<Float>(0.012, 0.004, -0.008)
+            contrast = 0.48; lift = 0.016; saturation = 1.30; warmth = 0.005
+            shadowTone = SIMD3<Float>(-0.012, 0.000, 0.034)
+            highlightTone = SIMD3<Float>(0.042, 0.016, -0.028)
         case .fujiConsumer:
-            contrast = 0.13; lift = 0.010; saturation = 0.95; warmth = 0.006
-            shadowTone = SIMD3<Float>(0.0, 0.010, 0.006)
-            highlightTone = SIMD3<Float>(0.012, 0.010, -0.008)
+            // C200: gentle greens, soft contrast.
+            contrast = 0.34; lift = 0.030; saturation = 0.96; warmth = 0.020
+            shadowTone = SIMD3<Float>(0.004, 0.030, 0.022)
+            highlightTone = SIMD3<Float>(0.042, 0.032, -0.022)
         case .fujiSuper:
-            contrast = 0.16; lift = 0.009; saturation = 1.06; warmth = -0.005
-            shadowTone = SIMD3<Float>(0.0, 0.012, 0.012)
-            highlightTone = SIMD3<Float>(0.010, 0.008, -0.006)
+            contrast = 0.40; lift = 0.026; saturation = 1.14; warmth = 0.000
+            shadowTone = SIMD3<Float>(0.004, 0.032, 0.032)
+            highlightTone = SIMD3<Float>(0.036, 0.028, -0.016)
         case .fujiPro:
-            contrast = 0.11; lift = 0.013; saturation = 0.94; warmth = -0.010
-            shadowTone = SIMD3<Float>(0.004, 0.008, 0.012)
-            highlightTone = SIMD3<Float>(0.008, 0.008, -0.004)
+            // Pro 400H: airy, cyan shadows, pastel colour.
+            contrast = 0.28; lift = 0.036; saturation = 0.88; warmth = 0.005
+            shadowTone = SIMD3<Float>(0.012, 0.028, 0.040)
+            highlightTone = SIMD3<Float>(0.026, 0.026, -0.010)
         case .cinestill:
-            contrast = 0.18; lift = 0.008; saturation = 1.02; warmth = -0.050
-            shadowTone = SIMD3<Float>(0.0, 0.008, 0.028)
-            highlightTone = SIMD3<Float>(0.028, 0.004, -0.018)
+            // Tungsten-cool shadows, warm-red halation highlights.
+            contrast = 0.40; lift = 0.024; saturation = 1.08; warmth = -0.100
+            shadowTone = SIMD3<Float>(0.000, 0.026, 0.066)
+            highlightTone = SIMD3<Float>(0.080, 0.022, -0.044)
         case .cinema:
-            contrast = 0.15; lift = 0.010; saturation = 0.98; warmth = -0.010
-            shadowTone = SIMD3<Float>(0.0, 0.012, 0.014)
-            highlightTone = SIMD3<Float>(0.014, 0.008, -0.010)
+            contrast = 0.36; lift = 0.028; saturation = 1.00; warmth = -0.030
+            shadowTone = SIMD3<Float>(0.000, 0.030, 0.040)
+            highlightTone = SIMD3<Float>(0.040, 0.022, -0.024)
         case .slideNeutral:
-            contrast = 0.24; lift = 0.004; saturation = 1.14; warmth = 0.0
-            shadowTone = SIMD3<Float>(0.0, 0.004, 0.008)
-            highlightTone = SIMD3<Float>(0.006, 0.004, -0.004)
+            contrast = 0.48; lift = 0.008; saturation = 1.20; warmth = 0.000
+            shadowTone = SIMD3<Float>(0.000, 0.010, 0.024)
+            highlightTone = SIMD3<Float>(0.018, 0.010, -0.010)
         case .slideCool:
-            contrast = 0.25; lift = 0.004; saturation = 1.12; warmth = -0.010
-            shadowTone = SIMD3<Float>(0.0, 0.006, 0.014)
-            highlightTone = SIMD3<Float>(0.008, 0.006, -0.006)
+            contrast = 0.50; lift = 0.008; saturation = 1.18; warmth = -0.040
+            shadowTone = SIMD3<Float>(0.000, 0.018, 0.036)
+            highlightTone = SIMD3<Float>(0.022, 0.014, -0.018)
         case .slideVivid:
-            contrast = 0.30; lift = 0.003; saturation = 1.30; warmth = 0.0
-            shadowTone = SIMD3<Float>(0.0, 0.004, 0.010)
-            highlightTone = SIMD3<Float>(0.008, 0.006, -0.006)
+            // Velvia: deep contrast, saturated greens and reds.
+            contrast = 0.54; lift = 0.006; saturation = 1.50; warmth = 0.010
+            shadowTone = SIMD3<Float>(0.000, 0.010, 0.028)
+            highlightTone = SIMD3<Float>(0.024, 0.016, -0.018)
         case .slideWarm:
-            contrast = 0.25; lift = 0.005; saturation = 1.10; warmth = 0.020
-            shadowTone = SIMD3<Float>(0.004, 0.002, 0.004)
-            highlightTone = SIMD3<Float>(0.015, 0.004, -0.010)
+            contrast = 0.48; lift = 0.010; saturation = 1.18; warmth = 0.060
+            shadowTone = SIMD3<Float>(0.008, 0.008, 0.016)
+            highlightTone = SIMD3<Float>(0.046, 0.020, -0.028)
         case .slideSoft:
-            contrast = 0.18; lift = 0.007; saturation = 1.06; warmth = 0.0
-            shadowTone = SIMD3<Float>(0.002, 0.004, 0.006)
-            highlightTone = SIMD3<Float>(0.006, 0.004, -0.004)
+            contrast = 0.36; lift = 0.016; saturation = 1.12; warmth = 0.012
+            shadowTone = SIMD3<Float>(0.004, 0.014, 0.020)
+            highlightTone = SIMD3<Float>(0.020, 0.014, -0.010)
         case .general:
-            contrast = 0.14; lift = 0.008; saturation = 1.0; warmth = 0.0
+            contrast = 0.36; lift = 0.022; saturation = 1.06; warmth = 0.015
+            shadowTone = SIMD3<Float>(0.004, 0.010, 0.018)
+            highlightTone = SIMD3<Float>(0.032, 0.020, -0.020)
         }
     }
 
@@ -194,27 +202,27 @@ private struct FilmLook {
         monochrome = true
         lift = 0
         if id.contains("ortho") {
-            monoMix = SIMD3<Float>(0.55, 0.40, 0.05); monoContrast = 0.20
+            monoMix = SIMD3<Float>(0.55, 0.40, 0.05); monoContrast = 0.42
         } else if id.contains("sfx") || id.contains("tri_x") || id.contains("double_x") {
-            monoMix = SIMD3<Float>(0.42, 0.46, 0.12); monoContrast = 0.23
+            monoMix = SIMD3<Float>(0.42, 0.46, 0.12); monoContrast = 0.48
         } else if id.contains("pan_f") || id.contains("plus_x") {
-            monoMix = SIMD3<Float>(0.32, 0.56, 0.12); monoContrast = 0.18
+            monoMix = SIMD3<Float>(0.32, 0.56, 0.12); monoContrast = 0.40
         } else if id.contains("tmax") {
             monoMix = SIMD3<Float>(0.28, 0.60, 0.12)
-            monoContrast = id.contains("p3200") ? 0.25 : (id.contains("100") ? 0.17 : 0.19)
+            monoContrast = id.contains("p3200") ? 0.46 : (id.contains("100") ? 0.32 : 0.42)
         } else if id.contains("delta") {
-            monoContrast = id.contains("3200") ? 0.25 : (id.contains("100") ? 0.16 : 0.18)
+            monoContrast = id.contains("3200") ? 0.44 : (id.contains("100") ? 0.34 : 0.40)
         } else if id.contains("hp5") {
-            monoMix = SIMD3<Float>(0.30, 0.58, 0.12); monoContrast = 0.22
-            monoTint = SIMD3<Float>(1.01, 1.0, 0.985)
+            monoMix = SIMD3<Float>(0.30, 0.58, 0.12); monoContrast = 0.48
+            monoTint = SIMD3<Float>(1.012, 1.0, 0.982)
         } else if id.contains("fp4") {
-            monoContrast = 0.15; monoTint = SIMD3<Float>(1.005, 1.0, 0.99)
+            monoContrast = 0.36; monoTint = SIMD3<Float>(1.008, 1.0, 0.986)
         } else if id.contains("xp2") {
-            monoContrast = 0.15
+            monoContrast = 0.36
         } else if id.contains("neopan") || id.contains("acros") {
-            monoContrast = 0.19
+            monoContrast = 0.42
         } else {
-            monoContrast = 0.18
+            monoContrast = 0.42
         }
     }
 

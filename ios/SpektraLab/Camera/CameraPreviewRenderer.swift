@@ -16,7 +16,9 @@ import CoreVideo
 /// Layout must match `CameraPreviewUniforms` in CameraPreview.metal: 32 bytes.
 struct PreviewUniforms {
     var uvScale = SIMD2<Float>(1, 1)
-    var padding = SIMD2<Float>(0, 0)
+    /// x: 1 when the frame is the sensor's landscape buffer and the shader
+    /// has to rotate it 90° clockwise into portrait.
+    var flags = SIMD2<Float>(0, 0)
     var mirror: Float = 0
     var useLUT: Float = 0
     var lutSize: Float = 32
@@ -39,7 +41,12 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
     private var lutEnabled = true
     private var mirrored = false
     private var lutSize: Float = 32
-    /// Width/height of the most recent (already rotated) camera frame.
+    /// True while the delivered buffers are the sensor's native landscape
+    /// frames (width > height); the shader rotates them 90° clockwise.
+    private var rotate90 = true
+    /// Width/height of the most recent frame in its upright (display)
+    /// orientation, so a portrait buffer and a rotated landscape buffer both
+    /// report the same thing.
     private var videoFrameAspect: CGFloat = 3.0 / 4.0
 
     let device: MTLDevice?
@@ -150,14 +157,18 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
         lock.lock()
         frame = PreviewFrame(texture: texture, cvTexture: cvTexture,
                              width: width, height: height)
-        if height > 0 {
-            videoFrameAspect = CGFloat(width) / CGFloat(height)
+        if width > 0, height > 0 {
+            rotate90 = width > height
+            videoFrameAspect = rotate90
+                ? CGFloat(height) / CGFloat(width)
+                : CGFloat(width) / CGFloat(height)
         }
         lock.unlock()
     }
 
-    /// Width/height of the portrait frames being delivered. The controller
-    /// uses it to map viewfinder taps onto the capture device's focus point.
+    /// Width/height of the frames being delivered in their upright portrait
+    /// orientation. The controller uses it to map viewfinder taps onto the
+    /// capture device's focus point.
     var videoAspect: CGFloat {
         lock.lock()
         defer { lock.unlock() }
@@ -233,6 +244,7 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
         let useLUT = lutEnabled && lutTexture != nil
         let mirror = mirrored
         let lutSize = self.lutSize
+        let rotate90 = self.rotate90
         lock.unlock()
 
         if let frame, let activeLUT {
@@ -241,15 +253,19 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
             let viewHeight = Float(view.drawableSize.height)
             if viewWidth > 0, viewHeight > 0, frame.width > 0, frame.height > 0 {
                 let viewAspect = viewWidth / viewHeight
-                let frameAspect = Float(frame.width) / Float(frame.height)
-                if frameAspect > viewAspect {
+                // Aspect of the frame as the person sees it (upright portrait).
+                let displayAspect: Float = rotate90
+                    ? Float(frame.height) / Float(frame.width)
+                    : Float(frame.width) / Float(frame.height)
+                if displayAspect > viewAspect {
                     // Frame is wider than the screen: crop the sides.
-                    uniforms.uvScale = SIMD2<Float>(viewAspect / frameAspect, 1)
+                    uniforms.uvScale = SIMD2<Float>(viewAspect / displayAspect, 1)
                 } else {
                     // Frame is taller: crop top and bottom.
-                    uniforms.uvScale = SIMD2<Float>(1, frameAspect / viewAspect)
+                    uniforms.uvScale = SIMD2<Float>(1, displayAspect / viewAspect)
                 }
             }
+            uniforms.flags = SIMD2<Float>(rotate90 ? 1 : 0, 0)
             uniforms.mirror = mirror ? 1 : 0
             uniforms.useLUT = useLUT ? 1 : 0
             uniforms.lutSize = lutSize
