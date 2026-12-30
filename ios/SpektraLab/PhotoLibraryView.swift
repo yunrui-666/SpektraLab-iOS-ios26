@@ -208,8 +208,7 @@ struct PhotoLibraryView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
+            HStack(spacing: 8) {
                     if !model.library.isEmpty {
                         Button {
                             withAnimation(.snappy(duration: 0.2)) {
@@ -273,7 +272,6 @@ struct PhotoLibraryView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("设置")
                     }
-                }
             }
         }
         .padding(.top, 2)

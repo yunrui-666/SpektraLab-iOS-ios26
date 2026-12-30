@@ -29,7 +29,7 @@ extension View {
     /// symbol, so they compile the same layout with a material fallback.
     @ViewBuilder
     nonisolated func labGlass<S: Shape>(_ active: Bool = true, in shape: S) -> some View {
-#if compiler(>=6.2)
+#if compiler(>=6.2) && canImport(SwiftUI, _version: 26.0)
         glassEffect(active ? .regular : .clear, in: shape)
 #else
         if active {
@@ -42,7 +42,7 @@ extension View {
     }
 
     nonisolated func labGlassInteractive<S: Shape>(_ active: Bool = true, in shape: S) -> some View {
-#if compiler(>=6.2)
+#if compiler(>=6.2) && canImport(SwiftUI, _version: 26.0)
         glassEffect(active ? .regular.interactive() : .clear, in: shape)
 #else
         if active {
@@ -57,7 +57,7 @@ extension View {
     /// A tinted glass surface. Used for the one primary action on a screen
     /// (add photos, paste a recipe), so the rest of the chrome stays neutral.
     nonisolated func labGlassTint<S: Shape>(_ tint: Color, in shape: S) -> some View {
-#if compiler(>=6.2)
+#if compiler(>=6.2) && canImport(SwiftUI, _version: 26.0)
         glassEffect(.regular.tint(tint).interactive(), in: shape)
 #else
         background(tint.opacity(0.42), in: shape)
@@ -276,8 +276,7 @@ struct EditorView: View {
 
                 Spacer()
 
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
+                HStack(spacing: 8) {
                         Menu {
                             if model.editingPhotoID != nil {
                                 Button {
@@ -323,7 +322,6 @@ struct EditorView: View {
                         .buttonStyle(.plain)
                         .disabled(model.renderedTexture == nil)
                         .opacity(model.renderedTexture == nil ? 0.4 : 1)
-                    }
                 }
             }
         }
