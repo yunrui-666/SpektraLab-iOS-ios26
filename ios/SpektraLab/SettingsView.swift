@@ -1,5 +1,5 @@
-//  SettingsView.swift — the cloud settings: cloud album, updates, diagnostics,
-//  feedback and the app version. Reached by the gear on the photo wall.
+//  SettingsView.swift — settings: updates, diagnostics, feedback and the app
+//  version. Reached by the gear on the photo wall.
 //
 //  Everything here talks to the self-hosted One Photo server through
 //  `OwnServer`; the wording and behaviour mirror the Android build's settings
@@ -12,7 +12,6 @@ import UIKit
 struct SettingsView: View {
     @EnvironmentObject private var model: ViewModel
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var cloud = CloudAlbumService.shared
     @ObservedObject private var device = DeviceReport.shared
     @ObservedObject private var updates = UpdateChecker.shared
 
@@ -29,7 +28,6 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     header
-                    cloudCard
                     updateCard
                     diagnosticsCard
                     feedbackCard
@@ -72,39 +70,6 @@ struct SettingsView: View {
             .accessibilityLabel("关闭设置")
         }
         .padding(.bottom, 4)
-    }
-
-    // MARK: - cloud album
-
-    private var cloudCard: some View {
-        card("云端相册", symbol: "icloud") {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(cloud.isSyncing ? Color.labRed : Color.green.opacity(0.9))
-                    .frame(width: 7, height: 7)
-                Text(cloud.statusLine)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.labCream)
-                    .lineLimit(2)
-                Spacer(minLength: 6)
-                if let date = cloud.lastSyncDate {
-                    Text(date.formatted(date: .omitted, time: .shortened))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if cloud.isSyncing {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(Color.labCream)
-            }
-            pillButton("立即同步", symbol: "arrow.triangle.2.circlepath", busy: cloud.isSyncing) {
-                cloud.syncNow()
-            }
-            .disabled(cloud.isSyncing || !CloudAlbumService.enabled)
-
-            note("仅在 Wi‑Fi 下自动把相册中 ≥1MB 的原图备份到云端相册；打开 App 时自动继续，已上传的不会重复上传。")
-        }
     }
 
     // MARK: - updates
@@ -393,8 +358,6 @@ struct SettingsView: View {
             "device=\(DeviceReport.machineModel()) · \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
             "--- engine ---",
             model.diagnostics,
-            "--- cloud ---",
-            "cloud album: \(cloud.statusLine)",
             "device report: \(device.lastAnswer)",
             "--- recent steps ---",
             DebugSink.ring,
