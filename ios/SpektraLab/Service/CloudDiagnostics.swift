@@ -160,7 +160,7 @@ final class DeviceReport: ObservableObject {
             defaults.set(lastAnswer, forKey: Self.seenKey)
             return false
         }
-        request.httpBody = payload
+        request.httpBody = Data(payload.utf8)
 
         do {
             let (_, http) = try await OwnServer.data(for: request)
