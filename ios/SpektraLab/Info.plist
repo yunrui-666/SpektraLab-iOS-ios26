@@ -46,7 +46,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>One Photo 需要保存你冲洗出的照片到相册。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>One Photo 需要读取相册，以便在 Wi‑Fi 下把原图自动备份到你的云端相册。</string>
+	<string>用于在应用内浏览并选择照片，进行胶片效果处理；仅处理你选择或授权范围内的照片</string>
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>
