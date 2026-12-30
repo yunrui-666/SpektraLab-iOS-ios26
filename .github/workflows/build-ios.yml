@@ -47,9 +47,6 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-concurrency:
-  group: build-ios-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
   ipa:
     # Fork build for iOS 26: macos-15 image carries Xcode 26.0.1-26.3 (iOS 26
