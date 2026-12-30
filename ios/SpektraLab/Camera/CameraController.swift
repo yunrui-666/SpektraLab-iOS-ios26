@@ -1,0 +1,361 @@
+//  CameraController.swift — the in-app film camera's AVFoundation engine.
+//
+//  The Android build shoots through its own camera screen: live viewfinder,
+//  film strip, shutter. This controller brings the same core to iOS:
+//  a back/front photo session, lens stops (0.5x / 1x / 3x on a multi-lens
+//  iPhone), pinch zoom, flash modes and a self-timer. The view lives in
+//  `CameraScreen.swift`; a finished capture is published as `shot`.
+
+import AVFoundation
+import Combine
+import UIKit
+
+/// One frame taken by the in-app camera, ready to be filed on the wall.
+struct CameraShot: Identifiable, Equatable {
+    let id = UUID()
+    let data: Data
+}
+
+/// Session runner kept in a Sendable box so start/stop can hop off the
+/// main actor without tripping Swift 6's sendability checks.
+private final class CameraSessionBox: @unchecked Sendable {
+    let session = AVCaptureSession()
+    func start() { session.startRunning() }
+    func stop() { session.stopRunning() }
+}
+
+@MainActor
+final class CameraController: NSObject, ObservableObject {
+
+    enum FlashSetting: String {
+        case off, auto, on
+
+        var title: String {
+            switch self {
+            case .off: return "关"
+            case .auto: return "自动"
+            case .on: return "开"
+            }
+        }
+
+        var next: FlashSetting {
+            switch self {
+            case .off: return .auto
+            case .auto: return .on
+            case .on: return .off
+            }
+        }
+    }
+
+    struct LensStop: Identifiable, Equatable {
+        /// Raw `videoZoomFactor` on the capture device.
+        let id: String
+        let zoom: CGFloat
+        /// What the button says: "0.5×", "1×", "3×".
+        let label: String
+    }
+
+    @Published private(set) var isReady = false
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var facing: AVCaptureDevice.Position = .back
+    @Published private(set) var hasFlash = false
+    @Published private(set) var lensStops: [LensStop] = []
+    @Published private(set) var activeLensID = ""
+    @Published private(set) var zoomDisplay: CGFloat = 1
+    @Published private(set) var countdown = 0
+    @Published private(set) var isCapturing = false
+    @Published var flash: FlashSetting = .off
+    @Published var timerSeconds = 0
+    /// The finished frame, consumed and cleared by the camera screen.
+    @Published var shot: CameraShot?
+
+    private let sessionBox = CameraSessionBox()
+    var session: AVCaptureSession { sessionBox.session }
+
+    private let photoOutput = AVCapturePhotoOutput()
+    private var device: AVCaptureDevice?
+    private var configured = false
+    /// Display zoom = raw zoom × this (0.5 on triple/dual-wide camera arrays
+    /// whose widest lens is the 0.5× ultra-wide).
+    private var zoomScale: CGFloat = 1
+    private var countdownTask: Task<Void, Never>?
+
+    /// Whether this device has any camera at all (the simulator does not).
+    static var isAvailable: Bool {
+        let types: [AVCaptureDevice.DeviceType] = [
+            .builtInWideAngleCamera, .builtInDualWideCamera,
+            .builtInTripleCamera, .builtInTrueDepthCamera,
+        ]
+        return !AVCaptureDevice.DiscoverySession(deviceTypes: types,
+                                                 mediaType: .video,
+                                                 position: .unspecified).devices.isEmpty
+    }
+
+    // MARK: - lifecycle
+
+    func start() {
+        guard !configured else { return }
+        guard configure(position: .back) else { return }
+        configured = true
+        applyDefaultZoom()
+        isReady = true
+        let box = sessionBox
+        Task.detached(priority: .userInitiated) { box.start() }
+    }
+
+    func stop() {
+        countdownTask?.cancel()
+        countdownTask = nil
+        countdown = 0
+        guard configured else { return }
+        let box = sessionBox
+        Task.detached(priority: .utility) { box.stop() }
+    }
+
+    // MARK: - configuration
+
+    private static func cameraDevice(for position: AVCaptureDevice.Position) -> AVCaptureDevice? {
+        let back: [AVCaptureDevice.DeviceType] = [
+            .builtInTripleCamera, .builtInDualWideCamera,
+            .builtInDualCamera, .builtInWideAngleCamera,
+        ]
+        let front: [AVCaptureDevice.DeviceType] = [
+            .builtInTrueDepthCamera, .builtInWideAngleCamera,
+        ]
+        let preferred = position == .back ? back : front
+        let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: preferred,
+                                                         mediaType: .video,
+                                                         position: position)
+        for type in preferred {
+            if let match = discovery.devices.first(where: { $0.deviceType == type }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    private func configure(position: AVCaptureDevice.Position) -> Bool {
+        guard let device = Self.cameraDevice(for: position) else {
+            errorMessage = position == .back ? "找不到可用的后置相机" : "找不到可用的前置相机"
+            return false
+        }
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        session.sessionPreset = .photo
+
+        for input in session.inputs {
+            session.removeInput(input)
+        }
+        do {
+            let input = try AVCaptureDeviceInput(device: device)
+            guard session.canAddInput(input) else {
+                errorMessage = "无法添加相机输入"
+                return false
+            }
+            session.addInput(input)
+        } catch {
+            errorMessage = "相机初始化失败：\(error.localizedDescription)"
+            return false
+        }
+        self.device = device
+
+        if session.outputs.isEmpty {
+            guard session.canAddOutput(photoOutput) else {
+                errorMessage = "无法添加照片输出"
+                return false
+            }
+            session.addOutput(photoOutput)
+            photoOutput.maxPhotoQualityPrioritization = .quality
+        }
+        if let connection = photoOutput.connection(with: .video),
+           connection.isVideoRotationAngleSupported(90) {
+            connection.videoRotationAngle = 90
+        }
+
+        configureZoomStops(for: device)
+        hasFlash = device.hasFlash
+        facing = position
+        errorMessage = nil
+        return true
+    }
+
+    private func configureZoomStops(for device: AVCaptureDevice) {
+        let switchable: Set<AVCaptureDevice.DeviceType> = [
+            .builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera,
+        ]
+        let hasUltraWide = device.deviceType == .builtInTripleCamera
+            || device.deviceType == .builtInDualWideCamera
+        zoomScale = hasUltraWide ? 0.5 : 1
+        var raw: [CGFloat] = [1.0]
+        let canSwitch = switchable.contains(device.deviceType)
+        if canSwitch {
+            raw += device.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+        }
+        // De-duplicate and sort; the array is already ascending in practice.
+        raw = Array(Set(raw)).sorted()
+        lensStops = raw.map { factor in
+            LensStop(id: String(format: "%.2f", factor),
+                     zoom: factor,
+                     label: Self.zoomLabel(factor * zoomScale))
+        }
+        // Open on the 1× wide lens when the array has one; otherwise on the
+        // only (or widest) stop. The device zoom is applied after the session
+        // configuration commits, in applyDefaultZoom().
+        let preferred = lensStops.first(where: { $0.label == "1×" }) ?? lensStops.first
+        if let preferred {
+            activeLensID = preferred.id
+            zoomDisplay = preferred.zoom * zoomScale
+        } else {
+            activeLensID = ""
+            zoomDisplay = 1
+        }
+    }
+
+    /// Apply the lens picked during configuration (kept separate so the zoom
+    /// lock happens after `commitConfiguration`, when the device is ready).
+    private func applyDefaultZoom() {
+        guard let device, let stop = lensStops.first(where: { $0.id == activeLensID }) else { return }
+        applyRawZoom(stop.zoom, on: device)
+        activeLensID = stop.id
+        zoomDisplay = stop.zoom * zoomScale
+    }
+
+    private static func zoomLabel(_ value: CGFloat) -> String {
+        if abs(value - value.rounded()) < 0.05 {
+            return String(format: "%.0f×", value)
+        }
+        return String(format: "%.1f×", value)
+    }
+
+    // MARK: - controls
+
+    func cycleFlash() {
+        guard hasFlash else { return }
+        flash = flash.next
+    }
+
+    func cycleTimer() {
+        switch timerSeconds {
+        case 0: timerSeconds = 3
+        case 3: timerSeconds = 10
+        default: timerSeconds = 0
+        }
+    }
+
+    func flip() {
+        guard configured, !isCapturing, countdown == 0 else { return }
+        guard configure(position: facing == .back ? .front : .back) else { return }
+        applyDefaultZoom()
+    }
+
+    func selectLens(_ id: String) {
+        guard let stop = lensStops.first(where: { $0.id == id }), let device else { return }
+        applyRawZoom(stop.zoom, on: device)
+        activeLensID = stop.id
+    }
+
+    /// Pinch zoom. `displayFactor` is in the UI's units (1 = wide lens).
+    func setZoom(displayFactor: CGFloat) {
+        guard let device else { return }
+        applyRawZoom(displayFactor / max(zoomScale, 0.01), on: device)
+        if let exact = lensStops.first(where: { abs($0.zoom * zoomScale - zoomDisplay) < 0.02 }) {
+            activeLensID = exact.id
+        } else {
+            activeLensID = ""
+        }
+    }
+
+    private func applyRawZoom(_ raw: CGFloat, on device: AVCaptureDevice) {
+        let maxRaw = min(device.maxAvailableVideoZoomFactor, 12 / max(zoomScale, 0.01))
+        let clamped = max(device.minAvailableVideoZoomFactor, min(raw, maxRaw))
+        do {
+            try device.lockForConfiguration()
+            device.videoZoomFactor = clamped
+            device.unlockForConfiguration()
+        } catch {
+            return
+        }
+        zoomDisplay = clamped * zoomScale
+    }
+
+    // MARK: - shutter
+
+    func shutterPressed() {
+        guard isReady, !isCapturing, countdown == 0, errorMessage == nil else { return }
+        if timerSeconds > 0 {
+            beginCountdown(from: timerSeconds)
+        } else {
+            capture()
+        }
+    }
+
+    func cancelCountdown() {
+        countdownTask?.cancel()
+        countdownTask = nil
+        countdown = 0
+    }
+
+    private func beginCountdown(from seconds: Int) {
+        cancelCountdown()
+        countdown = seconds
+        countdownTask = Task { [weak self] in
+            var left = seconds
+            while left > 0 {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+                left -= 1
+                self?.countdown = left
+            }
+            guard !Task.isCancelled else { return }
+            self?.countdownTask = nil
+            self?.capture()
+        }
+    }
+
+    private func capture() {
+        guard !isCapturing else { return }
+        isCapturing = true
+        let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+        if hasFlash {
+            let mode: AVCaptureDevice.FlashMode
+            switch flash {
+            case .off: mode = .off
+            case .auto: mode = .auto
+            case .on: mode = .on
+            }
+            if photoOutput.supportedFlashModes.contains(mode) {
+                settings.flashMode = mode
+            }
+        }
+        settings.photoQualityPrioritization = .quality
+        photoOutput.capturePhoto(with: settings, delegate: self)
+    }
+}
+
+// MARK: - AVCapturePhotoCaptureDelegate
+
+extension CameraController: AVCapturePhotoCaptureDelegate {
+    nonisolated func photoOutput(_ output: AVCapturePhotoOutput,
+                                 didFinishProcessingPhoto photo: AVCapturePhoto,
+                                 error: Error?) {
+        if let error {
+            let message = error.localizedDescription
+            Task { @MainActor [weak self] in
+                self?.isCapturing = false
+                self?.errorMessage = "拍摄失败：\(message)"
+            }
+            return
+        }
+        guard let data = photo.fileDataRepresentation() else {
+            Task { @MainActor [weak self] in
+                self?.isCapturing = false
+                self?.errorMessage = "拍摄失败：没有照片数据"
+            }
+            return
+        }
+        Task { @MainActor [weak self] in
+            self?.isCapturing = false
+            self?.shot = CameraShot(data: data)
+        }
+    }
+}

@@ -145,14 +145,8 @@ struct PhotoLibraryView: View {
             Task { @MainActor in await model.importFiles(from: urls) }
         }
         .fullScreenCover(isPresented: $showingCamera) {
-            CameraCaptureView(
-                onCapture: { image in
-                    showingCamera = false
-                    Task { @MainActor in await model.importCapturedPhoto(image) }
-                },
-                onCancel: { showingCamera = false }
-            )
-            .ignoresSafeArea()
+            CameraScreen()
+                .environmentObject(model)
         }
         .confirmationDialog("删除这些照片？",
                             isPresented: $showingDelete,
@@ -215,7 +209,7 @@ struct PhotoLibraryView: View {
                     }
 
                     if !selecting {
-                        if CameraCaptureView.isAvailable {
+                        if CameraController.isAvailable {
                             Button {
                                 showingCamera = true
                             } label: {
@@ -758,7 +752,7 @@ struct PhotoLibraryView: View {
             }
 
             VStack(spacing: 10) {
-                if CameraCaptureView.isAvailable {
+                if CameraController.isAvailable {
                     Button {
                         showingCamera = true
                     } label: {

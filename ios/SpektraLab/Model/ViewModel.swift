@@ -349,47 +349,35 @@ final class ViewModel: ObservableObject {
         await importFiles(from: [url])
     }
 
-    /// Turn a camera capture into a library photo and open it in the editor, so
-    /// taking a photo and developing it is one step rather than two.
-    func importCapturedPhoto(_ image: UIImage) async {
+    /// File a camera capture on the wall with the film picked in the camera,
+    /// then open it in the editor, so the shot develops with that film right
+    /// away instead of starting from the default stock.
+    func importCapturedPhoto(data: Data, filmStock stock: String) async {
         guard libraryBusy == nil else { return }
         guard engine != nil else {
             libraryMessage = "引擎还在准备，请稍后再试"
             return
         }
-        libraryBusy = "正在保存拍摄的照片…"
+        guard !data.isEmpty else { return }
+        libraryBusy = "正在冲洗拍摄的照片…"
         do {
-            let data = try Self.capturedJPEG(from: image)
             let name = String(format: "拍摄 %02d", library.count + 1)
             let id = try await addPhoto(data: data, name: name, typeHint: .jpeg)
+            if let index = library.firstIndex(where: { $0.id == id }) {
+                library[index].recipe.filmStock = stock
+                if let paired = StockCatalog.pairedPaper(forFilm: stock,
+                                                         in: engine?.resources ?? SpektraEngine.defaultResources()) {
+                    library[index].recipe.printStock = paired
+                }
+                library[index].isEdited = true
+            }
+            saveLibraryManifest()
             libraryBusy = nil
             await openLibraryPhoto(id)
         } catch {
             libraryBusy = nil
             libraryMessage = "拍摄的照片保存失败：\(error.localizedDescription)"
         }
-    }
-
-    /// Bake the camera's orientation into the pixels and encode a high-quality
-    /// JPEG. `UIImagePickerController` hands back a rotated portrait frame;
-    /// leaving it as-is risks a sideways negative if the decoder ignores EXIF.
-    private static func capturedJPEG(from image: UIImage) throws -> Data {
-        let normalized: UIImage
-        if image.imageOrientation == .up {
-            normalized = image
-        } else {
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
-            normalized = renderer.image { _ in
-                image.draw(in: CGRect(origin: .zero, size: image.size))
-            }
-        }
-        guard let data = normalized.jpegData(compressionQuality: 0.95), !data.isEmpty else {
-            throw DecodeError.unreadable("相机没有返回照片数据")
-        }
-        return data
     }
 
     /// Put the bytes on disk, make the wall's thumbnail, and append the photo.
