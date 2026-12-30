@@ -19,6 +19,8 @@ struct CameraScreen: View {
     @State private var selectedFilm = ""
     @State private var pinchAnchor: CGFloat?
     @State private var focusReticle: FocusReticle?
+    @State private var bakeTask: Task<Void, Never>?
+    @State private var previewCalibrating = false
 
     private struct FocusReticle: Equatable {
         let id: UUID
@@ -93,13 +95,17 @@ struct CameraScreen: View {
         .statusBarHidden(true)
         .task {
             if selectedFilm.isEmpty { selectedFilm = model.filmStock }
-            camera.setPreviewFilm(model.films.first(where: { $0.id == selectedFilm }))
+            applyPreviewFilm(selectedFilm)
             camera.start()
         }
-        .onChange(of: selectedFilm) { _, film in
-            camera.setPreviewFilm(model.films.first(where: { $0.id == film }))
+        .onChange(of: selectedFilm) { oldFilm, film in
+            // The `.task` assignment from "" is handled by the task itself.
+            guard !oldFilm.isEmpty else { return }
+            applyPreviewFilm(film)
         }
         .onDisappear {
+            bakeTask?.cancel()
+            bakeTask = nil
             focusReticle = nil
             camera.stop()
         }
@@ -119,6 +125,29 @@ struct CameraScreen: View {
             onClose()
         } else {
             dismiss()
+        }
+    }
+
+    /// Switch the viewfinder to `id`. The analytic table shows at once; the
+    /// cube baked by the real engine replaces it as soon as the bake (or its
+    /// cache) is ready, so the preview matches the darkroom's print.
+    private func applyPreviewFilm(_ id: String) {
+        bakeTask?.cancel()
+        bakeTask = nil
+        previewCalibrating = false
+        guard let stock = model.films.first(where: { $0.id == id }) else {
+            camera.setPreviewFilm(nil)
+            return
+        }
+        camera.setPreviewFilm(stock)
+        previewCalibrating = true
+        bakeTask = Task { @MainActor in
+            let cube = await model.bakedPreviewLUT(for: stock)
+            guard !Task.isCancelled, selectedFilm == stock.id else { return }
+            if let cube {
+                camera.setBakedPreview(cube: cube, dimension: PreviewLUTBaker.dimension)
+            }
+            previewCalibrating = false
         }
     }
 
@@ -309,7 +338,8 @@ struct CameraScreen: View {
     }
 
     private var currentFilmName: String {
-        model.films.first(where: { $0.id == selectedFilm })?.name ?? "选择胶片"
+        let name = model.films.first(where: { $0.id == selectedFilm })?.name ?? "选择胶片"
+        return previewCalibrating ? "\(name) · 校准中…" : name
     }
 
     private func shortName(_ stock: Stock) -> String {

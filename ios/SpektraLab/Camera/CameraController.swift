@@ -343,14 +343,21 @@ final class CameraController: NSObject, ObservableObject {
 
     // MARK: - controls
 
-    /// Pick the film the viewfinder previews. The LUT is baked here (32³
-    /// samples, a few milliseconds); a nil stock clears the preview.
+    /// Pick the film the viewfinder previews. The analytic table is baked
+    /// here (a few milliseconds) so the viewfinder changes immediately; the
+    /// screen replaces it with the engine-baked cube as soon as it is ready.
     func setPreviewFilm(_ stock: Stock?) {
         guard let stock else {
             renderer.updateLUT(cube: nil, size: FilmPreviewLUT.dimension)
             return
         }
         renderer.updateLUT(cube: FilmPreviewLUT.cube(for: stock), size: FilmPreviewLUT.dimension)
+    }
+
+    /// Replace the viewfinder LUT with a cube baked by the real engine
+    /// (`PreviewLUTBaker`), so the preview matches the darkroom's print.
+    func setBakedPreview(cube: [Float16], dimension: Int) {
+        renderer.updateLUT(cube: cube, size: dimension)
     }
 
     func togglePreviewLUT() {

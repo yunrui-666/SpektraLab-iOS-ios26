@@ -207,6 +207,8 @@ final class ViewModel: ObservableObject {
     private var paramsDirty = false
     /// Preview texture for the "无效果" choice, bypassing the engine.
     private var noEffectTexture: MTLTexture?
+    /// Viewfinder cubes baked by the real engine, keyed by film and paper.
+    private var previewLUTCache: [String: [Float16]] = [:]
     /// The recipe the editor opened with. `closeEditor` compares against it so
     /// merely viewing a photo does not mark it as edited.
     private var editingBaseRecipe: PhotoRecipe?
@@ -383,6 +385,61 @@ final class ViewModel: ObservableObject {
         } catch {
             libraryBusy = nil
             libraryMessage = "拍摄的照片保存失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// The viewfinder's film response, baked by the real engine.
+    ///
+    /// `PreviewLUTBaker` lays out a 17³ colour cube as a patch chart and
+    /// develops it through the same open → solve → render path a photograph
+    /// takes, with this film and the paper `importCapturedPhoto` pairs with
+    /// it — so the viewfinder shows the engine's own film-and-paper tones, not
+    /// an approximation. Grain, halation and glare are switched off for the
+    /// bake so the patch centres stay clean: a 3D LUT maps single-pixel
+    /// colours only. Results are cached in memory and in Caches, keyed by
+    /// film and paper. Returns nil when the engine is unavailable or refuses
+    /// the stock; the camera then keeps its analytic fallback table.
+    func bakedPreviewLUT(for stock: Stock) async -> [Float16]? {
+        guard stock.id != StockCatalog.noEffectID else { return nil }
+        let resources = engine?.resources ?? SpektraEngine.defaultResources()
+        let paper = StockCatalog.pairedPaper(forFilm: stock.id, in: resources)
+            ?? StockCatalog.defaultPaper
+        let key = "\(stock.id)|\(paper)"
+        if let cached = previewLUTCache[key] { return cached }
+        if let disk = PreviewLUTBaker.loadCachedCube(film: stock.id, paper: paper) {
+            previewLUTCache[key] = disk
+            return disk
+        }
+        guard let engine else { return nil }
+        do {
+            let cube = try await engine.perform { () -> [Float16]? in
+                let chart = PreviewLUTBaker.chartPixels()
+                var delta = ParamDefaults.delta(film: stock.id, paper: paper)
+                delta[ParamDefaults.productDefaultsKey] = .bool(true)
+                delta[FilmParam.grainActive.key] = .bool(false)
+                delta[FilmParam.halationActive.key] = .bool(false)
+                delta[FilmParam.glareActive.key] = .bool(false)
+                delta["overscan_active"] = .bool(false)
+                delta["date_imprint_active"] = .bool(false)
+                _ = try chart.data.withUnsafeBufferPointer { buffer in
+                    guard let base = buffer.baseAddress else {
+                        throw EngineError.failed(status: -1, message: "色卡为空")
+                    }
+                    return try engine.open(pixels: EnginePixels(data: base,
+                                                               width: chart.width,
+                                                               height: chart.height),
+                                           params: delta)
+                }
+                try engine.solve(target: "both")
+                let bitmap = try engine.renderBitmap(tier: "live", reprint: false)
+                return PreviewLUTBaker.extractCube(from: bitmap.cgImage)
+            }
+            guard let cube else { return nil }
+            previewLUTCache[key] = cube
+            PreviewLUTBaker.storeCachedCube(cube, film: stock.id, paper: paper)
+            return cube
+        } catch {
+            return nil
         }
     }
 
