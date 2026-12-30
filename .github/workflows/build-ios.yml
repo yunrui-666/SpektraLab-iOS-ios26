@@ -69,7 +69,7 @@ jobs:
     env:
       IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID }}
       UPSTREAM_COMMIT: 02d82b56cf65f0f8e802a708612edc4e9a4790af
-      BUNDLE_ID_DEFAULT: com.hanze.spektralab
+      BUNDLE_ID_DEFAULT: com.onephoto.app
       HAVE_CERT: ${{ secrets.IOS_CERTIFICATE_P12 != '' }}
       HAVE_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE != '' }}
       HAVE_TEAM: ${{ secrets.IOS_TEAM_ID != '' }}
@@ -373,7 +373,7 @@ jobs:
           IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
           IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID }}
           IOS_PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
-          BUNDLE_ID_DEFAULT: com.hanze.spektralab
+          BUNDLE_ID_DEFAULT: com.onephoto.app
         run: |
           set -euo pipefail
           bundle="${IOS_BUNDLE_ID:-$BUNDLE_ID_DEFAULT}"
@@ -499,7 +499,7 @@ jobs:
           # pass -- the metallibs, `Assets.car`, anything a future Xcode adds.
           # Hand-listing them was whack-a-mole: sealing the metallibs simply
           # moved the refusal on to `Assets.car`.
-          # `--identifier` so the seal carries `com.hanze.spektralab`, the
+          # `--identifier` so the seal carries the app's CFBundleIdentifier, the
           # same string as CFBundleIdentifier. Without it codesign invents
           # `SpektraLab-<uuid>`, and a re-signer that reads the identifier
           # out of the existing signature then acts on the wrong one.

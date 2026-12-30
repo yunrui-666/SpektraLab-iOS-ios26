@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
-	<string>SpektraLab</string>
+	<string>One Photo</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIcons</key>
@@ -21,11 +21,11 @@
 		</dict>
 	</dict>
 	<key>CFBundleIdentifier</key>
-	<string>com.hanze.spektralab</string>
+	<string>com.onephoto.app</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>SpektraLab</string>
+	<string>One Photo</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -37,7 +37,7 @@
 	<key>MinimumOSVersion</key>
 	<string>26.0</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>SpektraLab 需要保存你冲洗出的照片到相册。</string>
+	<string>One Photo 需要保存你冲洗出的照片到相册。</string>
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>

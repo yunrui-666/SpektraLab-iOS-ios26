@@ -16,7 +16,7 @@
 #      SPEKTRAFILM_SIGN_IDENTITY="Apple Development: Name (TEAMID)"
 #      SPEKTRAFILM_TEAM_ID=TEAMID
 #      SPEKTRAFILM_PROVISIONING_PROFILE="My Profile Name"
-#      SPEKTRAFILM_BUNDLE_ID=com.hanze.spektralab
+#      SPEKTRAFILM_BUNDLE_ID=com.onephoto.app
 #
 #  and the certificate and the profile installed into the keychain already
 #  (Xcode's "Manage Certificates" does that, or `security import` does it by
@@ -107,7 +107,7 @@ xcodebuild -project ios/SpektraLab.xcodeproj \
 
 echo "==> the IPA"
 mkdir -p build/ipa
-bundle="${SPEKTRAFILM_BUNDLE_ID:-com.hanze.spektralab}"
+bundle="${SPEKTRAFILM_BUNDLE_ID:-com.onephoto.app}"
 cat > build/ExportOptions.plist <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

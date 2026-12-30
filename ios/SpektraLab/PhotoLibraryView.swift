@@ -154,7 +154,7 @@ struct PhotoLibraryView: View {
             }
             Button("取消", role: .cancel) { deleteIDs = [] }
         } message: {
-            Text("原图和缩略图都会从 SpektraLab 的照片库移除，不会影响系统相册。")
+            Text("原图和缩略图都会从 One Photo 的照片库移除，不会影响系统相册。")
         }
         .task(id: model.libraryMessage) {
             guard model.libraryMessage != nil else { return }
@@ -168,7 +168,7 @@ struct PhotoLibraryView: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("SPEKTRA LAB")
+                Text("ONE PHOTO")
                     .font(.system(size: 9, weight: .bold))
                     .tracking(1.8)
                     .foregroundStyle(Color.labRed.opacity(0.82))

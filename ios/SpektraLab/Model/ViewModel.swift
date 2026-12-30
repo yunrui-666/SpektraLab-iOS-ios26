@@ -446,7 +446,7 @@ final class ViewModel: ObservableObject {
         let base = FileManager.default.urls(for: .applicationSupportDirectory,
                                             in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("SpektraLabLibrary", isDirectory: true)
+        return base.appendingPathComponent("OnePhotoLibrary", isDirectory: true)
     }
 
     private func thumbnailURL(for id: UUID) -> URL {
@@ -1112,7 +1112,7 @@ final class ViewModel: ObservableObject {
     /// was the cause of the export-time jetsam kills.
     private nonisolated static func writeJPEG(from cgImage: CGImage) throws -> URL {
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SpektraLab-\(UUID().uuidString).jpg")
+            .appendingPathComponent("OnePhoto-\(UUID().uuidString).jpg")
         guard let destination = CGImageDestinationCreateWithURL(url as CFURL,
                                                                  UTType.jpeg.identifier as CFString,
                                                                  1, nil) else {
