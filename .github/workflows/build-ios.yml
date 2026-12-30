@@ -622,3 +622,4 @@ jobs:
           name: build-log
           path: build/*.log
           if-no-files-found: ignore
+# build trigger: camera v3
