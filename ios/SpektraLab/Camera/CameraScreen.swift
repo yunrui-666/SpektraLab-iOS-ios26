@@ -2,8 +2,9 @@
 //
 //  Core parity with the Android camera: a full-screen live viewfinder, lens
 //  stops (0.5× / 1× / 3×), pinch zoom, flash and self-timer, and the film
-//  strip along the bottom so the roll is chosen before the shutter — a shot
-//  opens straight in the editor with that film already applied.
+//  strip along the bottom so the roll is chosen before the shutter. A shot is
+//  filed on the wall straight away (the film is remembered for the day the
+//  photo is opened); tapping the viewfinder focuses and meters there.
 
 import AVFoundation
 import MetalKit
@@ -11,11 +12,18 @@ import SwiftUI
 import UIKit
 
 struct CameraScreen: View {
+    var onClose: (() -> Void)? = nil
     @EnvironmentObject private var model: ViewModel
     @Environment(\.dismiss) private var dismiss
     @StateObject private var camera = CameraController()
     @State private var selectedFilm = ""
     @State private var pinchAnchor: CGFloat?
+    @State private var focusReticle: FocusReticle?
+
+    private struct FocusReticle: Equatable {
+        let id: UUID
+        let point: CGPoint
+    }
 
     var body: some View {
         ZStack {
@@ -23,14 +31,30 @@ struct CameraScreen: View {
 
             CameraPreviewView(renderer: camera.renderer)
                 .ignoresSafeArea()
-                .gesture(
-                    MagnificationGesture()
-                        .onChanged { value in
-                            if pinchAnchor == nil { pinchAnchor = camera.zoomDisplay }
-                            camera.setZoom(displayFactor: (pinchAnchor ?? 1) * value)
-                        }
-                        .onEnded { _ in pinchAnchor = nil }
-                )
+                .allowsHitTesting(false)
+
+            // The viewfinder's touch surface: pinch to zoom, tap to focus.
+            // It sits below the controls, so buttons keep working.
+            GeometryReader { geo in
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { value in
+                                if pinchAnchor == nil { pinchAnchor = camera.zoomDisplay }
+                                camera.setZoom(displayFactor: (pinchAnchor ?? 1) * value)
+                            }
+                            .onEnded { _ in pinchAnchor = nil }
+                    )
+                    .simultaneousGesture(
+                        SpatialTapGesture()
+                            .onEnded { value in
+                                camera.focus(atViewPoint: value.location, viewSize: geo.size)
+                                showFocusReticle(at: value.location)
+                            }
+                    )
+            }
+            .ignoresSafeArea()
 
             LinearGradient(colors: [.black.opacity(0.5), .clear, .black.opacity(0.62)],
                            startPoint: .top, endPoint: .bottom)
@@ -46,12 +70,23 @@ struct CameraScreen: View {
                 }
                 bottomDeck
             }
+            .zIndex(5)
+
+            if let reticle = focusReticle {
+                FocusReticleView()
+                    .position(reticle.point)
+                    .id(reticle.id)
+                    .allowsHitTesting(false)
+                    .zIndex(6)
+            }
 
             if let message = camera.errorMessage {
                 errorCard(message)
+                    .zIndex(10)
             }
             if let busy = model.libraryBusy {
                 busyCard(busy)
+                    .zIndex(10)
             }
         }
         .preferredColorScheme(.dark)
@@ -64,24 +99,45 @@ struct CameraScreen: View {
         .onChange(of: selectedFilm) { _, film in
             camera.setPreviewFilm(model.films.first(where: { $0.id == film }))
         }
-        .onDisappear { camera.stop() }
+        .onDisappear {
+            focusReticle = nil
+            camera.stop()
+        }
         .onChange(of: camera.shot) { _, shot in
             guard let shot else { return }
             camera.shot = nil
             let film = selectedFilm
-            dismiss()
+            closeCamera()
             Task { @MainActor in
                 await model.importCapturedPhoto(data: shot.data, filmStock: film)
             }
         }
     }
 
+    private func closeCamera() {
+        if let onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
+    }
+
+    private func showFocusReticle(at point: CGPoint) {
+        let reticle = FocusReticle(id: UUID(), point: point)
+        withAnimation(.easeOut(duration: 0.16)) { focusReticle = reticle }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(900))
+            guard focusReticle?.id == reticle.id else { return }
+            withAnimation(.easeOut(duration: 0.25)) { focusReticle = nil }
+        }
+    }
+
     // MARK: - top bar
 
     private var topBar: some View {
-        HStack(spacing: 10) {
-            roundButton(systemName: "xmark", label: "关闭相机") { dismiss() }
-            Spacer()
+        HStack(spacing: 8) {
+            roundButton(systemName: "xmark", label: "关闭相机") { closeCamera() }
+            Spacer(minLength: 0)
             if camera.hasFlash {
                 statePill(title: "闪光·\(camera.flash.title)",
                           systemName: camera.flash == .off ? "bolt.slash.fill" : "bolt.fill",
@@ -100,6 +156,7 @@ struct CameraScreen: View {
                 camera.togglePreviewLUT()
             }
         }
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
         .padding(.top, 10)
     }
@@ -111,7 +168,11 @@ struct CameraScreen: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.labCream)
                 .frame(width: 42, height: 42)
-                .labGlassInteractive(in: Circle())
+                .background(Color.black.opacity(0.42), in: Circle())
+                .overlay {
+                    Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                }
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -125,11 +186,19 @@ struct CameraScreen: View {
                     .font(.system(size: 12, weight: .semibold))
                 Text(title)
                     .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
             }
-            .foregroundStyle(active ? Color.labRed : Color.labCream.opacity(0.9))
+            .foregroundStyle(active ? Color.labRed : Color.labCream.opacity(0.92))
             .padding(.horizontal, 13)
             .frame(height: 38)
-            .labGlassInteractive(in: Capsule())
+            .background(Color.black.opacity(0.42), in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(active ? Color.labRed.opacity(0.70)
+                                              : Color.white.opacity(0.22),
+                                       lineWidth: 1)
+            }
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
@@ -169,7 +238,10 @@ struct CameraScreen: View {
             }
         }
         .padding(4)
-        .labGlass(in: Capsule())
+        .background(Color.black.opacity(0.42), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+        }
     }
 
     private var filmStrip: some View {
@@ -223,7 +295,12 @@ struct CameraScreen: View {
         .padding(.top, 6)
         .padding(.bottom, 2)
         .frame(maxWidth: .infinity)
-        .labGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(Color.black.opacity(0.46),
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.15), lineWidth: 1)
+        }
     }
 
     private func scrollFilm(_ proxy: ScrollViewProxy) {
@@ -247,7 +324,7 @@ struct CameraScreen: View {
         HStack {
             Button {
                 guard let first = model.library.first else { return }
-                dismiss()
+                closeCamera()
                 Task { @MainActor in await model.openLibraryPhoto(first.id) }
             } label: {
                 Group {
@@ -268,6 +345,7 @@ struct CameraScreen: View {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
                 }
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
             .buttonStyle(.plain)
             .frame(width: 56, alignment: .leading)
@@ -287,6 +365,7 @@ struct CameraScreen: View {
                         .frame(width: 64, height: 64)
                         .scaleEffect(camera.isCapturing ? 0.84 : 1)
                 }
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .disabled(camera.isCapturing || camera.countdown > 0 || camera.errorMessage != nil)
@@ -329,20 +408,26 @@ struct CameraScreen: View {
                 .foregroundStyle(Color.labCream.opacity(0.86))
                 .multilineTextAlignment(.center)
             Button {
-                dismiss()
+                closeCamera()
             } label: {
                 Text("返回照片墙")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 22)
                     .frame(height: 40)
-                    .labGlassTint(Color.labRed.opacity(0.30), in: Capsule())
+                    .background(Color.labRed.opacity(0.85), in: Capsule())
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
         }
         .padding(22)
         .frame(maxWidth: 300)
-        .labGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .background(Color.black.opacity(0.62),
+                    in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+        }
     }
 
     private func busyCard(_ text: String) -> some View {
@@ -358,7 +443,31 @@ struct CameraScreen: View {
             }
             .padding(.horizontal, 22)
             .frame(minHeight: 58)
-            .labGlass(in: Capsule())
+            .background(Color.black.opacity(0.62), in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// A short tap-to-focus marker that pops in at the tapped point.
+private struct FocusReticleView: View {
+    @State private var scale: CGFloat = 1.28
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color(red: 1.0, green: 0.84, blue: 0.28).opacity(0.95), lineWidth: 1.6)
+                .frame(width: 74, height: 74)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.white.opacity(0.35), lineWidth: 0.8)
+                .frame(width: 44, height: 44)
+        }
+        .scaleEffect(scale)
+        .onAppear {
+            withAnimation(.easeOut(duration: 0.18)) { scale = 1.0 }
         }
     }
 }
@@ -378,6 +487,7 @@ struct CameraPreviewView: UIViewRepresentable {
         view.delegate = renderer
         view.backgroundColor = .black
         view.isOpaque = true
+        view.isUserInteractionEnabled = false
         return view
     }
 

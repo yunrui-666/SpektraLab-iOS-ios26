@@ -349,17 +349,13 @@ final class ViewModel: ObservableObject {
         await importFiles(from: [url])
     }
 
-    /// File a camera capture on the wall with the film picked in the camera,
-    /// then open it in the editor, so the shot develops with that film right
-    /// away instead of starting from the default stock.
+    /// File a camera capture on the wall with the film picked in the camera.
+    /// The shot stays un-developed on the wall — the engine only runs when a
+    /// person taps the photo — so taking a picture never develops it twice.
     func importCapturedPhoto(data: Data, filmStock stock: String) async {
         guard libraryBusy == nil else { return }
-        guard engine != nil else {
-            libraryMessage = "引擎还在准备，请稍后再试"
-            return
-        }
         guard !data.isEmpty else { return }
-        libraryBusy = "正在冲洗拍摄的照片…"
+        libraryBusy = "正在保存拍摄的照片…"
         do {
             let name = String(format: "拍摄 %02d", library.count + 1)
             let id = try await addPhoto(data: data, name: name, typeHint: .jpeg)
@@ -369,11 +365,9 @@ final class ViewModel: ObservableObject {
                                                          in: engine?.resources ?? SpektraEngine.defaultResources()) {
                     library[index].recipe.printStock = paired
                 }
-                library[index].isEdited = true
             }
             saveLibraryManifest()
             libraryBusy = nil
-            await openLibraryPhoto(id)
         } catch {
             libraryBusy = nil
             libraryMessage = "拍摄的照片保存失败：\(error.localizedDescription)"

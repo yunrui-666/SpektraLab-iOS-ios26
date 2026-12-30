@@ -7,6 +7,7 @@
 //  newest frame through the selected film's 3D LUT (or straight through when
 //  the preview is turned off). All shared state sits behind `lock`.
 
+import CoreGraphics
 import Foundation
 import Metal
 import MetalKit
@@ -38,6 +39,8 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
     private var lutEnabled = true
     private var mirrored = false
     private var lutSize: Float = 32
+    /// Width/height of the most recent (already rotated) camera frame.
+    private var videoFrameAspect: CGFloat = 3.0 / 4.0
 
     let device: MTLDevice?
     private let queue: MTLCommandQueue?
@@ -147,7 +150,18 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
         lock.lock()
         frame = PreviewFrame(texture: texture, cvTexture: cvTexture,
                              width: width, height: height)
+        if height > 0 {
+            videoFrameAspect = CGFloat(width) / CGFloat(height)
+        }
         lock.unlock()
+    }
+
+    /// Width/height of the portrait frames being delivered. The controller
+    /// uses it to map viewfinder taps onto the capture device's focus point.
+    var videoAspect: CGFloat {
+        lock.lock()
+        defer { lock.unlock() }
+        return videoFrameAspect
     }
 
     // MARK: - configuration

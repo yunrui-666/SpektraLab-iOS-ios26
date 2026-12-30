@@ -291,6 +291,46 @@ final class CameraController: NSObject, ObservableObject {
         applyDefaultZoom()
     }
 
+    /// Autofocus and meter at a point tapped in the viewfinder. `viewPoint`
+    /// is in the full-screen preview's coordinates; it is mapped through the
+    /// same aspect-fill crop and front-camera mirror as the preview shader,
+    /// then back into the capture device's landscape point space.
+    func focus(atViewPoint point: CGPoint, viewSize: CGSize) {
+        guard let device, viewSize.width > 0, viewSize.height > 0 else { return }
+        let frameAspect = max(renderer.videoAspect, 0.01)
+        let viewAspect = viewSize.width / viewSize.height
+        let uvScale: CGPoint
+        if frameAspect > viewAspect {
+            uvScale = CGPoint(x: viewAspect / frameAspect, y: 1)
+        } else {
+            uvScale = CGPoint(x: 1, y: frameAspect / viewAspect)
+        }
+        let sx = min(max(point.x / viewSize.width, 0), 1)
+        let sy = min(max(point.y / viewSize.height, 0), 1)
+        let rx = facing == .front ? 1 - sx : sx
+        let u = 0.5 + (rx - 0.5) * uvScale.x
+        let v = 0.5 + (sy - 0.5) * uvScale.y
+        // The video connection rotates the sensor's landscape frame clockwise
+        // by 90° for portrait; undo that to land on the device's own axes.
+        let devicePoint = CGPoint(x: min(max(v, 0), 1), y: min(max(1 - u, 0), 1))
+        do {
+            try device.lockForConfiguration()
+            if device.isFocusPointOfInterestSupported,
+               device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusPointOfInterest = devicePoint
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isExposurePointOfInterestSupported,
+               device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposurePointOfInterest = devicePoint
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.unlockForConfiguration()
+        } catch {
+            return
+        }
+    }
+
     func selectLens(_ id: String) {
         guard let stop = lensStops.first(where: { $0.id == id }), let device else { return }
         applyRawZoom(stop.zoom, on: device)

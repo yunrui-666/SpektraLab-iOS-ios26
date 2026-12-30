@@ -145,7 +145,7 @@ struct PhotoLibraryView: View {
             Task { @MainActor in await model.importFiles(from: urls) }
         }
         .fullScreenCover(isPresented: $showingCamera) {
-            CameraScreen()
+            CameraScreen(onClose: { showingCamera = false })
                 .environmentObject(model)
         }
         .confirmationDialog("删除这些照片？",
