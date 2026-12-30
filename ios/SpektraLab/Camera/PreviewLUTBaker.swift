@@ -132,10 +132,8 @@ enum PreviewLUTBaker {
         for _ in 0..<(dim * dim * dim) {
             let gx = idx % grid
             let gy = idx / grid
-            let cx = Int((offset + Float(gx * patch) + Float(patch) * 0.5) * scaleX)
-                .clamped(to: 0...(w - 1))
-            let cy = Int((offset + Float(gy * patch) + Float(patch) * 0.5) * scaleY)
-                .clamped(to: 0...(h - 1))
+            let cx = clampPixel(Int((offset + Float(gx * patch) + Float(patch) * 0.5) * scaleX), max: w - 1)
+            let cy = clampPixel(Int((offset + Float(gy * patch) + Float(patch) * 0.5) * scaleY), max: h - 1)
             // Average the clean 5×5 interior so sub-pixel jitter and rounding
             // in the 16-bit render do not leak into the cube.
             let x0 = max(cx - 2, 0), x1 = min(cx + 2, w - 1)
@@ -227,8 +225,8 @@ enum PreviewLUTBaker {
     }
 }
 
-private extension Int {
-    func clamped(to range: ClosedRange<Int>) -> Int {
-        min(max(self, range.lowerBound), range.upperBound)
+private extension PreviewLUTBaker {
+    static func clampPixel(_ value: Int, max upper: Int) -> Int {
+        Swift.min(Swift.max(value, 0), upper)
     }
 }
