@@ -125,7 +125,7 @@ final class CloudAlbumService: ObservableObject {
         await fetchKnown(device: device, into: &map)
 
         let options = PHFetchOptions()
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         let assets = PHAsset.fetchAssets(with: .image, options: options)
         let total = assets.count
         var uploaded = 0
