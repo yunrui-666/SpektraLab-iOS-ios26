@@ -6,6 +6,7 @@
 //  opens straight in the editor with that film already applied.
 
 import AVFoundation
+import MetalKit
 import SwiftUI
 import UIKit
 
@@ -20,7 +21,7 @@ struct CameraScreen: View {
         ZStack {
             Color.labInk.ignoresSafeArea()
 
-            CameraPreview(session: camera.session)
+            CameraPreviewView(renderer: camera.renderer)
                 .ignoresSafeArea()
                 .gesture(
                     MagnificationGesture()
@@ -57,7 +58,11 @@ struct CameraScreen: View {
         .statusBarHidden(true)
         .task {
             if selectedFilm.isEmpty { selectedFilm = model.filmStock }
+            camera.setPreviewFilm(model.films.first(where: { $0.id == selectedFilm }))
             camera.start()
+        }
+        .onChange(of: selectedFilm) { _, film in
+            camera.setPreviewFilm(model.films.first(where: { $0.id == film }))
         }
         .onDisappear { camera.stop() }
         .onChange(of: camera.shot) { _, shot in
@@ -88,6 +93,11 @@ struct CameraScreen: View {
                       systemName: "timer",
                       active: camera.timerSeconds > 0) {
                 camera.cycleTimer()
+            }
+            statePill(title: "胶片预览",
+                      systemName: "camera.filters",
+                      active: camera.previewLUTEnabled) {
+                camera.togglePreviewLUT()
             }
         }
         .padding(.horizontal, 16)
@@ -353,35 +363,23 @@ struct CameraScreen: View {
     }
 }
 
-/// The live viewfinder layer.
-struct CameraPreview: UIViewRepresentable {
-    let session: AVCaptureSession
+/// The live viewfinder: camera frames drawn through the selected film LUT.
+struct CameraPreviewView: UIViewRepresentable {
+    let renderer: CameraPreviewRenderer
 
-    final class PreviewView: UIView {
-        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-        var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
-    }
-
-    func makeUIView(context: Context) -> PreviewView {
-        let view = PreviewView()
+    func makeUIView(context: Context) -> MTKView {
+        let view = MTKView(frame: .zero, device: renderer.device)
+        view.colorPixelFormat = .bgra8Unorm
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        view.framebufferOnly = true
+        view.preferredFramesPerSecond = 30
+        view.isPaused = false
+        view.enableSetNeedsDisplay = false
+        view.delegate = renderer
         view.backgroundColor = .black
-        view.previewLayer.session = session
-        view.previewLayer.videoGravity = .resizeAspectFill
-        if let connection = view.previewLayer.connection,
-           connection.isVideoRotationAngleSupported(90) {
-            connection.videoRotationAngle = 90
-        }
+        view.isOpaque = true
         return view
     }
 
-    func updateUIView(_ uiView: PreviewView, context: Context) {
-        if uiView.previewLayer.session !== session {
-            uiView.previewLayer.session = session
-        }
-        if let connection = uiView.previewLayer.connection,
-           connection.isVideoRotationAngleSupported(90),
-           connection.videoRotationAngle != 90 {
-            connection.videoRotationAngle = 90
-        }
-    }
+    func updateUIView(_ uiView: MTKView, context: Context) {}
 }

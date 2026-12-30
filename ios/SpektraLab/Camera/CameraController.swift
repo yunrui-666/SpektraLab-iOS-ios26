@@ -8,6 +8,8 @@
 
 import AVFoundation
 import Combine
+import CoreMedia
+import CoreVideo
 import UIKit
 
 /// One frame taken by the in-app camera, ready to be filed on the wall.
@@ -66,8 +68,17 @@ final class CameraController: NSObject, ObservableObject {
     @Published private(set) var isCapturing = false
     @Published var flash: FlashSetting = .off
     @Published var timerSeconds = 0
+    /// Whether the viewfinder applies the selected film's LUT.
+    @Published private(set) var previewLUTEnabled = true
     /// The finished frame, consumed and cleared by the camera screen.
     @Published var shot: CameraShot?
+
+    /// The viewfinder's Metal renderer. Kept nonisolated so the capture queue
+    /// can hand it frames; all state inside it is behind a lock.
+    nonisolated(unsafe) let renderer = CameraPreviewRenderer()
+    private let videoOutput = AVCaptureVideoDataOutput()
+    private let videoQueue = DispatchQueue(label: "app.onephoto.camera.video", qos: .userInitiated)
+    private var outputsAttached = false
 
     private let sessionBox = CameraSessionBox()
     var session: AVCaptureSession { sessionBox.session }
@@ -159,15 +170,31 @@ final class CameraController: NSObject, ObservableObject {
         }
         self.device = device
 
-        if session.outputs.isEmpty {
+        if !outputsAttached {
             guard session.canAddOutput(photoOutput) else {
                 errorMessage = "无法添加照片输出"
                 return false
             }
             session.addOutput(photoOutput)
             photoOutput.maxPhotoQualityPrioritization = .quality
+
+            guard session.canAddOutput(videoOutput) else {
+                errorMessage = "无法添加取景输出"
+                return false
+            }
+            videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
+            videoOutput.videoSettings = [
+                kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+            ]
+            videoOutput.alwaysDiscardsLateVideoFrames = true
+            session.addOutput(videoOutput)
+            outputsAttached = true
         }
         if let connection = photoOutput.connection(with: .video),
+           connection.isVideoRotationAngleSupported(90) {
+            connection.videoRotationAngle = 90
+        }
+        if let connection = videoOutput.connection(with: .video),
            connection.isVideoRotationAngleSupported(90) {
             connection.videoRotationAngle = 90
         }
@@ -175,6 +202,7 @@ final class CameraController: NSObject, ObservableObject {
         configureZoomStops(for: device)
         hasFlash = device.hasFlash
         facing = position
+        renderer.setMirrored(position == .front)
         errorMessage = nil
         return true
     }
@@ -228,6 +256,21 @@ final class CameraController: NSObject, ObservableObject {
     }
 
     // MARK: - controls
+
+    /// Pick the film the viewfinder previews. The LUT is baked here (32³
+    /// samples, a few milliseconds); a nil stock clears the preview.
+    func setPreviewFilm(_ stock: Stock?) {
+        guard let stock else {
+            renderer.updateLUT(cube: nil, size: FilmPreviewLUT.dimension)
+            return
+        }
+        renderer.updateLUT(cube: FilmPreviewLUT.cube(for: stock), size: FilmPreviewLUT.dimension)
+    }
+
+    func togglePreviewLUT() {
+        previewLUTEnabled.toggle()
+        renderer.setLUTEnabled(previewLUTEnabled)
+    }
 
     func cycleFlash() {
         guard hasFlash else { return }
@@ -357,5 +400,16 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
             self?.isCapturing = false
             self?.shot = CameraShot(data: data)
         }
+    }
+}
+
+// MARK: - AVCaptureVideoDataOutputSampleBufferDelegate
+
+extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
+    nonisolated func captureOutput(_ output: AVCaptureOutput,
+                                   didOutput sampleBuffer: CMSampleBuffer,
+                                   from connection: AVCaptureConnection) {
+        guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        renderer.submit(pixelBuffer: buffer)
     }
 }

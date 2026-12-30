@@ -32,6 +32,9 @@ struct Stock: Identifiable, Hashable, Sendable {
     let support: Support
     /// `negative` or `positive`. A slide has no negative to print from.
     let type: FilmType
+    /// True for black-and-white emulsions: the profile's `channel_model` is
+    /// `bw`, so the viewfinder LUT and the darkroom both stay monochrome.
+    let monochrome: Bool
     /// The Mac catalogue's photographed film box, when one is available.
     let coverURL: URL?
 
@@ -100,7 +103,9 @@ struct StockCatalog: Sendable {
                 .appendingPathExtension("jpg")
             let resolvedSupport: Stock.Support = (info["stage"] as? String) == "printing"
                 ? .paper : support
+            let monochrome = (info["channel_model"] as? String) == "bw"
             let stock = Stock(id: id, name: name, support: resolvedSupport, type: type,
+                              monochrome: monochrome,
                               coverURL: FileManager.default.fileExists(atPath: cover.path) ? cover : nil)
             switch (resolvedSupport, type) {
             case (.film, .negative): films.append(stock)
