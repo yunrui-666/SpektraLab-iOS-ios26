@@ -25,6 +25,8 @@ struct FilmCameraScreen: View {
     @State private var splitFraction: CGFloat = 0.5
     @State private var showWhiteBalance = false
     @State private var showingStyleSheet = false
+    @State private var showExposureSlider = false
+    @State private var exposureHideTask: Task<Void, Never>?
 
     private struct FocusReticle: Equatable {
         let id: UUID
@@ -54,6 +56,8 @@ struct FilmCameraScreen: View {
         .onDisappear {
             bakeTask?.cancel()
             bakeTask = nil
+            exposureHideTask?.cancel()
+            exposureHideTask = nil
             focusReticle = nil
             horizon.stop()
             camera.stop()
@@ -130,7 +134,89 @@ struct FilmCameraScreen: View {
                 brightLineOverlay
             }
 
+            if showExposureSlider {
+                exposureSlider
+                    .transition(.opacity)
+            }
+
             horizonLevel
+        }
+    }
+
+    /// Vertical EV dial revealed after tapping the viewfinder: drag up for
+    /// brighter, down for darker; it fades away a few seconds after the last
+    /// touch.
+    private var exposureSlider: some View {
+        let range = camera.exposureBiasRange
+        let span = max(Double(range.upperBound - range.lowerBound), 0.01)
+        let fraction = max(0, min(1, Double(camera.exposureBias - range.lowerBound) / span))
+        return VStack(spacing: 6) {
+            Image(systemName: "sun.max.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.92))
+            GeometryReader { geo in
+                let trackHeight = geo.size.height
+                ZStack(alignment: .bottom) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.24))
+                        .frame(width: 3, height: trackHeight)
+                    Capsule()
+                        .fill(Color.white.opacity(0.9))
+                        .frame(width: 3, height: max(trackHeight * CGFloat(fraction), 3))
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 14, height: 14)
+                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                        .position(x: geo.size.width / 2,
+                                  y: trackHeight * (1 - CGFloat(fraction)))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let f = max(0, min(1, 1 - Double(value.location.y / max(trackHeight, 1))))
+                            camera.setExposureBias(range.lowerBound + Float(f) * (range.upperBound - range.lowerBound))
+                        }
+                        .onEnded { _ in scheduleExposureHide() }
+                )
+            }
+            .frame(width: 30, height: 130)
+            Text(evLabel(camera.exposureBias))
+                .font(.system(size: 10, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .frame(height: 18)
+                .background(Color.black.opacity(0.45), in: Capsule())
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 8)
+        .background(Color.black.opacity(0.38), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        .padding(.trailing, 12)
+        .zIndex(5)
+    }
+
+    private func evLabel(_ value: Float) -> String {
+        if abs(value) < 0.05 { return "0 EV" }
+        return String(format: "%+.1f EV", value)
+    }
+
+    private func revealExposureSlider() {
+        withAnimation(.easeOut(duration: 0.18)) { showExposureSlider = true }
+        scheduleExposureHide()
+    }
+
+    private func scheduleExposureHide() {
+        exposureHideTask?.cancel()
+        exposureHideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) { showExposureSlider = false }
         }
     }
 
@@ -153,6 +239,7 @@ struct FilmCameraScreen: View {
                         .onEnded { value in
                             camera.focus(atViewPoint: value.location, viewSize: geo.size)
                             showFocusReticle(at: value.location)
+                            revealExposureSlider()
                         }
                 )
         }

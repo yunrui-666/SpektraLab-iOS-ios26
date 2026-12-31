@@ -188,6 +188,8 @@ final class FilmCameraController: NSObject, ObservableObject {
     @Published private(set) var selectedStyleID: String?
     /// Tilt-shift blur strength (0 = off, 0...1).
     @Published private(set) var tiltShift: Double = 0
+    /// Exposure compensation in EV, dialled after tapping the viewfinder.
+    @Published private(set) var exposureBias: Float = 0
     /// Burst capture: five frames filed straight on the wall.
     @Published private(set) var burstEnabled = false
     /// Finished burst, consumed and cleared by the camera screen.
@@ -317,6 +319,7 @@ final class FilmCameraController: NSObject, ObservableObject {
         }
         self.device = device
         focusLocked = false
+        exposureBias = 0
 
         if !outputsAttached {
             guard session.canAddOutput(photoOutput) else {
@@ -857,13 +860,45 @@ final class FilmCameraController: NSObject, ObservableObject {
     }
 
     func flip() {
-        guard configured, !isCapturing, countdown == 0 else { return }
-        guard captureMode != .video else {
-            flashNotice("视频模式下暂不支持切换镜头")
-            return
-        }
+        guard configured, !isCapturing, !isRecording, countdown == 0 else { return }
         guard configure(position: facing == .back ? .front : .back) else { return }
         applyDefaultZoom()
+        // `configure` resets the session to `.photo` and drops the audio
+        // input, so a switch made in video mode has to put the video preset,
+        // the microphone and the frame rate back before recording resumes.
+        if captureMode == .video {
+            reapplyVideoSession()
+        }
+    }
+
+    /// Restore the 4K video configuration after `configure()` switched the
+    /// camera while the video mode is active.
+    private func reapplyVideoSession() {
+        session.beginConfiguration()
+        if photoOutput.isLivePhotoCaptureSupported {
+            // Live Photo capture and the movie file output do not coexist.
+            photoOutput.isLivePhotoCaptureEnabled = false
+        }
+        if session.canSetSessionPreset(.hd4K3840x2160) {
+            session.sessionPreset = .hd4K3840x2160
+        } else if session.canSetSessionPreset(.high) {
+            session.sessionPreset = .high
+        }
+        // configure() removed every input, audio included.
+        audioInput = nil
+        audioAttached = false
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+           let audio = AVCaptureDevice.default(for: .audio),
+           let input = try? AVCaptureDeviceInput(device: audio),
+           session.canAddInput(input) {
+            session.addInput(input)
+            audioInput = input
+            audioAttached = true
+        }
+        session.commitConfiguration()
+        configureHighFrameRate()
+        applyConnectionOrientation()
+        applyMovieOrientation()
     }
 
     /// Autofocus and meter at a point tapped in the viewfinder.
@@ -883,6 +918,31 @@ final class FilmCameraController: NSObject, ObservableObject {
             }
             device.unlockForConfiguration()
             focusLocked = false
+        } catch {
+            return
+        }
+        // A new tap re-meters the scene, so the exposure dial returns to 0 EV.
+        setExposureBias(0)
+    }
+
+    /// The EV range the current camera accepts; the UI dials within ±2 EV.
+    var exposureBiasRange: ClosedRange<Float> {
+        let lo = max(device?.minExposureTargetBias ?? -2, -2)
+        let hi = min(device?.maxExposureTargetBias ?? 2, 2)
+        return lo <= hi ? lo...hi : -2...2
+    }
+
+    /// Dial exposure compensation (EV) for stills, Live Photos and video alike
+    /// — the bias is applied by the capture device itself.
+    func setExposureBias(_ value: Float) {
+        guard let device else { return }
+        let range = exposureBiasRange
+        let clamped = min(max(value, range.lowerBound), range.upperBound)
+        do {
+            try device.lockForConfiguration()
+            device.setExposureTargetBias(clamped, completionHandler: nil)
+            device.unlockForConfiguration()
+            exposureBias = clamped
         } catch {
             return
         }
@@ -1160,7 +1220,7 @@ final class FilmCameraController: NSObject, ObservableObject {
             // recorded movie matches what was on screen while recording.
             var target = url
             let look = self.currentMovieLook()
-            if !look.isIdentity, let graded = await MovieGrade.grade(source: url, look: look) {
+            if !look.isIdentity, let graded = await MovieGrade.gradeVideo(source: url, look: look) {
                 target = graded
             }
             do {

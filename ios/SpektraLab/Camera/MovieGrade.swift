@@ -60,6 +60,55 @@ enum MovieGrade {
         return nil
     }
 
+    /// Grade a plain recorded clip (no Live Photo metadata to protect) with
+    /// an `AVVideoComposition` + `AVAssetExportSession`: hardware-accelerated
+    /// and keeps audio, rotation and colour tags, so a 4K clip comes back in
+    /// seconds with the look the viewfinder showed.
+    static func gradeVideo(source: URL, look: Look) async -> URL? {
+        guard !look.isIdentity else { return nil }
+        let asset = AVURLAsset(url: source)
+        let cubeData = look.cube.flatMap { rgbaCubeData($0, size: look.cubeSize) }
+        let composition = AVVideoComposition(asset: asset) { request in
+            var image = request.sourceImage
+            if look.hasWhiteBalance, let filter = CIFilter(name: "CIColorMatrix") {
+                let g = look.gains
+                filter.setValue(image, forKey: kCIInputImageKey)
+                filter.setValue(CIVector(x: CGFloat(g.x), y: 0, z: 0, w: 0), forKey: "inputRVector")
+                filter.setValue(CIVector(x: 0, y: CGFloat(g.y), z: 0, w: 0), forKey: "inputGVector")
+                filter.setValue(CIVector(x: 0, y: 0, z: CGFloat(g.z), w: 0), forKey: "inputBVector")
+                filter.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+                if let out = filter.outputImage { image = out }
+            }
+            if look.tilt > 0.001 {
+                image = PostGrade.tiltShift(image, strength: look.tilt)
+            }
+            if let cubeData, let filter = CIFilter(name: "CIColorCube") {
+                filter.setValue(image, forKey: kCIInputImageKey)
+                filter.setValue(look.cubeSize, forKey: "inputCubeDimension")
+                filter.setValue(cubeData, forKey: "inputCubeData")
+                if let out = filter.outputImage { image = out }
+            }
+            request.finish(with: image, context: nil)
+        }
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Graded-\(UUID().uuidString).mov")
+        guard let export = AVAssetExportSession(asset: asset,
+                                                presetName: AVAssetExportPresetHighestQuality) else {
+            return nil
+        }
+        export.videoComposition = composition
+        export.outputURL = out
+        export.outputFileType = .mov
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            export.exportAsynchronously { continuation.resume() }
+        }
+        if export.status == .completed, FileManager.default.fileExists(atPath: out.path) {
+            return out
+        }
+        try? FileManager.default.removeItem(at: out)
+        return nil
+    }
+
     // MARK: - pipeline
 
     private static func encode(asset: AVAsset,
