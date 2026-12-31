@@ -71,10 +71,18 @@ struct PhotoLibraryView: View {
     @State private var showingDelete = false
     @State private var showingSettings = false
     @State private var showingBindery = false
+    @State private var showingFolio = false
     @ObservedObject private var updates = UpdateChecker.shared
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 4, alignment: .top),
                                 count: 3)
+
+    private var binderySourceIDs: [UUID] {
+        selected.intersection(selectablePhotoIDs).sorted { a, b in
+            (model.library.first { $0.id == a }?.createdAt ?? .distantPast)
+                < (model.library.first { $0.id == b }?.createdAt ?? .distantPast)
+        }
+    }
 
     private var selectablePhotoIDs: Set<UUID> {
         var ids = Set(model.library.map(\.id))
@@ -157,10 +165,11 @@ struct PhotoLibraryView: View {
                 .environmentObject(model)
         }
         .sheet(isPresented: $showingBindery) {
-            BinderyScreen(sourceIDs: selected.intersection(selectablePhotoIDs).sorted { a, b in
-                (model.library.first { $0.id == a }?.createdAt ?? .distantPast)
-                    < (model.library.first { $0.id == b }?.createdAt ?? .distantPast)
-            })
+            BinderyScreen(sourceIDs: binderySourceIDs)
+                .environmentObject(model)
+        }
+        .sheet(isPresented: $showingFolio) {
+            FolioStudioScreen(sourceIDs: binderySourceIDs)
                 .environmentObject(model)
         }
         .sheet(item: $updates.availableUpdate) { update in
@@ -741,9 +750,14 @@ struct PhotoLibraryView: View {
                     .disabled(selected.count != 1)
                     Divider()
                     Button {
+                        showingFolio = true
+                    } label: {
+                        Label("照片书工作室（写实 3D 翻页）", systemImage: "book.closed")
+                    }
+                    Button {
                         showingBindery = true
                     } label: {
-                        Label("装帧工作室（边框 · 拼图 · 照片书）", systemImage: "book.closed")
+                        Label("装帧工作室（照片边框 · 拼图）", systemImage: "photo.artframe")
                     }
                     Divider()
                     Button {

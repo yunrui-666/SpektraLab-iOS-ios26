@@ -57,7 +57,7 @@ APP = "SpektraLab"
 PRODUCT_NAME = "SpektraLab"
 IOS_MIN = "17.0"
 MARKETING_VERSION = "1.3.0"
-BUILD_NUMBER = "13"
+BUILD_NUMBER = "14"
 
 # Signing, from the environment: a development certificate is not in this
 # repository and must not be.
@@ -247,7 +247,7 @@ def build() -> str:
     # Keep engine-assets.bin as one root-level bundle resource. A top-level
     # `Resources/` directory makes CoreFoundation classify a shallow iOS app
     # as a deep macOS-style bundle and look for Info.plist in the wrong place.
-    is_res = lambda q: q.suffix in (".xcassets", ".png") or q.name in ("engine-assets.bin", "style-luts.bin")
+    is_res = lambda q: q.suffix in (".xcassets", ".png", ".json", ".jpg") or q.name in ("engine-assets.bin", "style-luts.bin")
     app_sources = phase("PBXSourcesBuildPhase", app_files + engine_files, is_src, "app-sources")
     app_resources = phase("PBXResourcesBuildPhase", app_files, is_res, "app-resources")
     app_frameworks = phase("PBXFrameworksBuildPhase", [], lambda q: False, "app-frameworks")
