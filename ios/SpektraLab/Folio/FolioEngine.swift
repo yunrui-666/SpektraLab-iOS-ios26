@@ -500,7 +500,7 @@ enum FolioEngine {
         let cx = fore - radius
         let cz = halfLength - radius
         var vx = px - cx
-        var vy = absf(py) - cz
+        var vy = abs(py) - cz
         if vx <= 0 || vy <= 0 { return (px, py) }
         let len = hypotf(vx, vy)
         if len > radius { let k = radius / len; vx *= k; vy *= k }
@@ -517,7 +517,7 @@ enum FolioEngine {
 
     private static func outline(_ fore: Float, _ halfLength: Float, _ radius: Float, _ ss: [Float], _ zs: [Float]) -> Rim {
         let head = ss.filter { $0 <= fore - radius }
-        let foreZ = zs.filter { absf($0) <= halfLength - radius }
+        let foreZ = zs.filter { abs($0) <= halfLength - radius }
         let arc = 10
         var px: [Float] = [], py: [Float] = [], nx: [Float] = [], ny: [Float] = []
         px.reserveCapacity(head.count * 2 + foreZ.count + 18)

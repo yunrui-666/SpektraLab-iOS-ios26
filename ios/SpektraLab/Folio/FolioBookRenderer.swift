@@ -6,6 +6,7 @@
 import Foundation
 import Metal
 import MetalKit
+import SwiftUI
 import UIKit
 import simd
 
@@ -474,7 +475,7 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
         let wd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
         wd.usage = [.shaderRead]
         if let wt = device.makeTexture(descriptor: wd) {
-            wt.replaceRegion(MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &px, bytesPerRow: 4)
+            wt.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &px, bytesPerRow: 4)
             whiteTex = wt
         }
     }
