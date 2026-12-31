@@ -1,5 +1,5 @@
 //  ToolboxScreen.swift — the home "工具箱": one place for the print studio
-//  tools (photo book, frames, collage) and whatever gets ported next.
+//  tools (photo book today) and whatever gets ported next.
 
 import SwiftUI
 
@@ -8,7 +8,6 @@ struct ToolboxScreen: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var showFolio = false
-    @State private var binderyMode: BinderyScreen.Mode? = nil
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
@@ -28,24 +27,6 @@ struct ToolboxScreen: View {
                             accent: Color(red: 0.87, green: 0.72, blue: 0.47)
                         ) {
                             showFolio = true
-                        }
-                        toolCard(
-                            icon: "photo.artframe",
-                            title: "照片边框",
-                            detail: "胶片 / 画廊边框 · EXIF 印字",
-                            badge: nil,
-                            accent: Color.labCream
-                        ) {
-                            binderyMode = .frames
-                        }
-                        toolCard(
-                            icon: "square.grid.2x2",
-                            title: "拼图",
-                            detail: "多图拼图折页 · 手写注记",
-                            badge: nil,
-                            accent: Color.labCream
-                        ) {
-                            binderyMode = .collage
                         }
                         toolCard(
                             icon: "sparkles",
@@ -69,10 +50,6 @@ struct ToolboxScreen: View {
             FolioStudioScreen()
                 .environmentObject(model)
         }
-        .fullScreenCover(item: $binderyMode) { mode in
-            BinderyScreen(sourceIDs: [], initialMode: mode)
-                .environmentObject(model)
-        }
     }
 
     private var header: some View {
@@ -86,7 +63,7 @@ struct ToolboxScreen: View {
                     .font(.system(size: 34, weight: .bold))
                     .tracking(-0.6)
                     .foregroundStyle(Color.labCream)
-                Text("装帧与印刷工作室 · 照片书 / 边框 / 拼图")
+                Text("装帧与印刷工作室 · 照片书")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(Color.labCream.opacity(0.48))
             }

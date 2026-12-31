@@ -78,7 +78,8 @@ fragment float4 shadowFS(ShadowOut in [[stage_in]]) {
     return float4(in.position.z, 0.0, 0.0, 1.0);
 }
 
-float saturate(float x) { return clamp(x, 0.0, 1.0); }
+// NOTE: `saturate` is a Metal built-in (metal_common) — do not redefine it,
+// otherwise every call becomes ambiguous.
 
 float3 srgbToLinear(float3 c) {
     float3 lo = c / 12.92;
@@ -399,6 +400,16 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
     private var textures: [ObjectIdentifier: MTLTexture] = [:]
     private var lastSig: String = ""
 
+    // Double-buffered vertex/index buffers: page turns draw at 60 fps, so the
+    // per-frame makeBuffer allocation was replaced by reused shared buffers.
+    private let sync = FolioFrameSync()
+    private var vb: [MTLBuffer?] = [nil, nil]
+    private var ib: [MTLBuffer?] = [nil, nil]
+    private var vbCap: [Int] = [0, 0]
+    private var ibCap: [Int] = [0, 0]
+    private var slot = 0
+    private(set) var hasDrawn = false
+
     /// Human-readable reason when shader compilation or texture creation failed.
     static private(set) var lastError: String?
     private(set) var failure: String?
@@ -533,8 +544,33 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
         guard mesh.vertexCount > 0, mesh.indexCount > 0, !mesh.parts.isEmpty else { return }
         let vLen = mesh.vertexCount * 12 * MemoryLayout<Float>.stride
         let iLen = mesh.indexCount * MemoryLayout<UInt32>.stride
-        guard let vb = device.makeBuffer(bytes: mesh.verts, length: vLen, options: .storageModeShared),
-              let ib = device.makeBuffer(bytes: mesh.idxs, length: iLen, options: .storageModeShared) else { return }
+
+        sync.sem.wait()
+        let s = slot
+        slot = (slot + 1) % 2
+        if vb[s] == nil || vbCap[s] < vLen {
+            guard let b = device.makeBuffer(length: max(vLen, 512 * 1024), options: .storageModeShared) else {
+                sync.sem.signal()
+                return
+            }
+            vb[s] = b
+            vbCap[s] = b.length
+        }
+        if ib[s] == nil || ibCap[s] < iLen {
+            guard let b = device.makeBuffer(length: max(iLen, 512 * 1024), options: .storageModeShared) else {
+                sync.sem.signal()
+                return
+            }
+            ib[s] = b
+            ibCap[s] = b.length
+        }
+        guard let vBuf = vb[s], let iBuf = ib[s] else { sync.sem.signal(); return }
+        mesh.verts.withUnsafeBytes { raw in
+            if let base = raw.baseAddress { vBuf.contents().copyMemory(from: base, byteCount: vLen) }
+        }
+        mesh.idxs.withUnsafeBytes { raw in
+            if let base = raw.baseAddress { iBuf.contents().copyMemory(from: base, byteCount: iLen) }
+        }
 
         // --- camera
         let p = state.turning ? FolioEngine.unit(state.progress) : 0
@@ -580,13 +616,13 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
                 enc.setRenderPipelineState(shadowPipeline)
                 enc.setDepthStencilState(shadowDepthState)
                 enc.setCullMode(.none)
-                enc.setVertexBuffer(vb, offset: 0, index: 0)
+                enc.setVertexBuffer(vBuf, offset: 0, index: 0)
                 enc.setVertexBytes(&uniforms, length: MemoryLayout<FolioUniforms>.stride, index: 1)
                 for part in mesh.parts where part.castsShadow {
                     enc.drawIndexedPrimitives(type: .triangle,
                                               indexCount: part.indexCount,
                                               indexType: .uint32,
-                                              indexBuffer: ib,
+                                              indexBuffer: iBuf,
                                               indexBufferOffset: part.indexStart * 4)
                 }
                 enc.endEncoding()
@@ -594,11 +630,14 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
         }
 
         // --- pass 2: main PBR pass
-        guard let enc = cb.makeRenderCommandEncoder(descriptor: rpd) else { return }
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: rpd) else {
+            sync.sem.signal()
+            return
+        }
         enc.setRenderPipelineState(bookPipeline)
         enc.setDepthStencilState(mainDepthState)
         enc.setCullMode(.none)
-        enc.setVertexBuffer(vb, offset: 0, index: 0)
+        enc.setVertexBuffer(vBuf, offset: 0, index: 0)
         enc.setVertexBytes(&uniforms, length: MemoryLayout<FolioUniforms>.stride, index: 1)
         enc.setFragmentBytes(&uniforms, length: MemoryLayout<FolioUniforms>.stride, index: 1)
         if let shadowColor = shadowColor {
@@ -617,14 +656,23 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
             enc.drawIndexedPrimitives(type: .triangle,
                                       indexCount: part.indexCount,
                                       indexType: .uint32,
-                                      indexBuffer: ib,
+                                      indexBuffer: iBuf,
                                       indexBufferOffset: part.indexStart * 4)
         }
         enc.endEncoding()
 
+        hasDrawn = true
+        let sem = sync
+        cb.addCompletedHandler { _ in sem.sem.signal() }
         cb.present(drawable)
         cb.commit()
     }
+}
+
+/// Holds the in-flight frame semaphore so the Metal completion handler can
+/// signal it without touching main-actor state.
+private final class FolioFrameSync: @unchecked Sendable {
+    let sem = DispatchSemaphore(value: 2)
 }
 
 // MARK: - stage (view + renderer pair)
@@ -667,7 +715,11 @@ final class FolioStage {
         lastState = state
         renderer?.state = state
         view.setNeedsDisplay()
-        scheduleRetry()
+        // Only chase the first frame: once the view is laid out and has drawn,
+        // extra retries just churn tasks during page turns.
+        if view.bounds.width < 1 || view.window == nil || renderer?.hasDrawn == false {
+            scheduleRetry()
+        }
     }
 
     /// The first draw can be requested before the view has been laid out (bounds

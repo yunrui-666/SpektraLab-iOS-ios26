@@ -71,9 +71,8 @@ final class FolioStudioModel: ObservableObject {
 
     let stage = FolioStage()
 
-    private var cgCache: [String: CGImage] = [:]
-    private var cacheGen = 0
     private var turnTask: Task<Void, Never>?
+    private var prewarmTask: Task<Void, Never>?
 
     init() {
         books = FolioStore.shared.books
@@ -94,9 +93,30 @@ final class FolioStudioModel: ObservableObject {
         books = FolioStore.shared.books
     }
 
-    func invalidate() {
-        cacheGen += 1
-        cgCache.removeAll()
+    /// Kept for call-site compatibility: page bitmaps are cached by the book's
+    /// content signature (FolioRenderCache), so nothing needs clearing here.
+    func invalidate() {}
+
+    /// Renders the spread around `index` (plus the next spread) off the main
+    /// thread so turning pages never has to rasterise on the main thread.
+    func prewarm(_ b: PhotoBook, around index: Int, width: CGFloat = 560) {
+        let list = FolioReadingPages.spreads(Array(0...max(0, b.pages.count)))
+        guard !list.isEmpty else { return }
+        var want: Set<Int> = [0]
+        for off in 0...2 {
+            let i = index + off
+            if i >= 0, i < list.count {
+                let p = list[i]
+                if let l = p.left { want.insert(l) }
+                if let r = p.right { want.insert(r) }
+            }
+        }
+        let ids = want.filter { $0 >= 0 && $0 <= b.pages.count }.sorted()
+        let book = b
+        prewarmTask?.cancel()
+        prewarmTask = Task.detached(priority: .utility) {
+            FolioRenderCache.shared.prewarm(book: book, indexes: ids, width: width)
+        }
     }
 
     // MARK: draft
@@ -221,6 +241,7 @@ final class FolioStudioModel: ObservableObject {
         _ = cg(0, of: b)
         if b.pages.count >= 1 { _ = cg(1, of: b) }
         present()
+        prewarm(b, around: 0)
     }
 
     func closeEditor() {
@@ -244,6 +265,7 @@ final class FolioStudioModel: ObservableObject {
         if spread >= spreads.count { spread = max(0, spreads.count - 1) }
         _ = cg(0, of: b)
         present()
+        prewarm(b, around: spread)
     }
 
     func appendPhotosToBook(_ images: [UIImage]) {
@@ -266,6 +288,7 @@ final class FolioStudioModel: ObservableObject {
         }
         _ = cg(0, of: b)
         present()
+        prewarm(b, around: spread)
         toast = "已添加 \(photos.count) 张照片"
     }
 
@@ -297,12 +320,7 @@ final class FolioStudioModel: ObservableObject {
     // MARK: page bitmaps
 
     private func cg(_ index: Int, of b: PhotoBook, width: CGFloat = 560) -> CGImage? {
-        let key = "\(cacheGen)|\(index)|\(Int(width))"
-        if let c = cgCache[key] { return c }
-        let img = FolioArt(book: b).render(index: index, width: width)
-        guard let c = img.cgImage else { return nil }
-        cgCache[key] = c
-        return c
+        FolioRenderCache.shared.image(book: b, index: index, width: width).cgImage
     }
 
     private func page(_ i: Int?, of b: PhotoBook) -> CGImage? {
@@ -316,6 +334,7 @@ final class FolioStudioModel: ObservableObject {
         let b = draftBook
         render(b, spreadIndex: 0, turning: false, to: nil, progress: 0, direction: 1,
                insetTop: 64, insetBottom: 318)
+        prewarm(b, around: 0)
     }
 
     func present(turning: Bool = false, to: FolioReadingPages? = nil, progress: Float = 0, direction: Int = 1) {
@@ -380,6 +399,7 @@ final class FolioStudioModel: ObservableObject {
         _ = cg(0, of: b)
         _ = page(from.left, of: b); _ = page(from.right, of: b)
         _ = page(to.left, of: b); _ = page(to.right, of: b)
+        prewarm(b, around: target)
 
         turningBusy = true
         let duration = 0.22 + Double(b.binding.settleTime) * 0.9
@@ -579,7 +599,19 @@ struct FolioThumb: View {
     private func load() {
         guard loadedKey != key else { return }
         loadedKey = key
-        image = FolioArt(book: book).render(index: index, width: width)
+        let b = book, idx = index, w = width
+        if let hit = FolioRenderCache.shared.cached(book: b, index: idx, width: w) {
+            image = hit
+            return
+        }
+        if image != nil { image = nil }
+        let k = key
+        Task.detached(priority: .userInitiated) {
+            let box = FolioBox(FolioRenderCache.shared.image(book: b, index: idx, width: w))
+            await MainActor.run {
+                if loadedKey == k { image = box.value }
+            }
+        }
     }
 }
 
@@ -1491,6 +1523,7 @@ private struct FolioCoverPanel: View {
     @ObservedObject var studio: FolioStudioModel
     @State private var title: String = ""
     @State private var subtitle: String = ""
+    @State private var editTask: Task<Void, Never>? = nil
 
     private let kinds: [(String, String)] = [
         ("gallery", "画廊"), ("street", "街拍"), ("field", "田野"), ("postcard", "明信片"), ("contact", "接触印样"),
@@ -1526,12 +1559,8 @@ private struct FolioCoverPanel: View {
                             .foregroundStyle(FolioTheme.text)
                             .padding(.horizontal, 12).padding(.vertical, 10)
                             .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .onSubmit { studio.mutate { $0.title = title } }
-                            .onChange(of: title) { _, v in
-                                if let b = studio.book, b.title != v {
-                                    studio.mutate { $0.title = v }
-                                }
-                            }
+                            .onSubmit { commitNow() }
+                            .onChange(of: title) { _, _ in commitLater() }
                     }
                     row("副标题") {
                         TextField("", text: $subtitle)
@@ -1540,12 +1569,8 @@ private struct FolioCoverPanel: View {
                             .foregroundStyle(FolioTheme.text)
                             .padding(.horizontal, 12).padding(.vertical, 10)
                             .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .onSubmit { studio.mutate { $0.subtitle = subtitle } }
-                            .onChange(of: subtitle) { _, v in
-                                if let b = studio.book, b.subtitle != v {
-                                    studio.mutate { $0.subtitle = v }
-                                }
-                            }
+                            .onSubmit { commitNow() }
+                            .onChange(of: subtitle) { _, _ in commitLater() }
                     }
                     row("印记与页脚") {
                         HStack(spacing: 8) {
@@ -1565,6 +1590,30 @@ private struct FolioCoverPanel: View {
         .onAppear {
             title = studio.book?.title ?? ""
             subtitle = studio.book?.subtitle ?? ""
+        }
+    }
+
+    /// Text fields re-render the whole cover, so coalesce keystrokes instead of
+    /// mutating (and redrawing) on every character.
+    private func commitLater() {
+        editTask?.cancel()
+        let t = title, sub = subtitle
+        editTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(320))
+            if Task.isCancelled { return }
+            studio.mutate { b in
+                if b.title != t { b.title = t }
+                if b.subtitle != sub { b.subtitle = sub }
+            }
+        }
+    }
+
+    private func commitNow() {
+        editTask?.cancel()
+        let t = title, sub = subtitle
+        studio.mutate { b in
+            if b.title != t { b.title = t }
+            if b.subtitle != sub { b.subtitle = sub }
         }
     }
 

@@ -10,10 +10,9 @@ import CoreGraphics
 
 // MARK: - paper & cover surface textures
 
-@MainActor
 enum FolioMaterial {
-    private static let grain: CGImage? = makeNoise(side: 128, seed: 6047, fibres: true)
-    private static let weave: CGImage? = makeWeave(side: 48)
+    nonisolated(unsafe) private static let grain: CGImage? = makeNoise(side: 128, seed: 6047, fibres: true)
+    nonisolated(unsafe) private static let weave: CGImage? = makeWeave(side: 48)
 
     private static func makeNoise(side: Int, seed start: Int64, fibres: Bool) -> CGImage? {
         var seed = start
@@ -125,12 +124,13 @@ func folioFont(_ family: String, size: CGFloat, weight: CGFloat, italic: Bool) -
 
 // MARK: - page renderer
 
-@MainActor
-final class FolioArt {
+/// Flat page renderer. Not actor-isolated: pages are drawn on background
+/// threads (thumbnails, pre-warm) as well as on the main thread.
+final class FolioArt: @unchecked Sendable {
     let book: PhotoBook
     private let imageLoader: (String, CGFloat) -> UIImage?
 
-    init(book: PhotoBook, image: @escaping (String, CGFloat) -> UIImage? = { FolioStore.shared.image($0, edge: $1) }) {
+    init(book: PhotoBook, image: @escaping (String, CGFloat) -> UIImage? = { FolioImageCache.shared.image($0, edge: $1) }) {
         self.book = book
         self.imageLoader = image
     }

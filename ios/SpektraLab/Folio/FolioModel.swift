@@ -8,7 +8,7 @@ import UIKit
 
 // MARK: - enums
 
-enum BookBinding: String, Codable, CaseIterable {
+enum BookBinding: String, Codable, CaseIterable, Sendable {
     case cloth, layflat, booklet
 
     var title: String {
@@ -45,7 +45,7 @@ enum BookBinding: String, Codable, CaseIterable {
     }
 }
 
-enum BookStyle: String, Codable {
+enum BookStyle: String, Codable, Sendable {
     case ivory, indigo, moss
 
     var title: String {
@@ -68,7 +68,7 @@ enum BookStyle: String, Codable {
     var mono: Bool { self == .indigo }
 }
 
-enum Surface: String, Codable, CaseIterable {
+enum Surface: String, Codable, CaseIterable, Sendable {
     case limestone, walnut, graphite
 
     var title: String {
@@ -82,7 +82,7 @@ enum Surface: String, Codable, CaseIterable {
     }
 }
 
-enum PaperMaterial: String, Codable, CaseIterable {
+enum PaperMaterial: String, Codable, CaseIterable, Sendable {
     case matte, gloss, cotton
 
     var title: String {
@@ -96,7 +96,7 @@ enum PaperMaterial: String, Codable, CaseIterable {
     }
 }
 
-enum CoverMaterial: String, Codable, CaseIterable {
+enum CoverMaterial: String, Codable, CaseIterable, Sendable {
     case cloth, paper
 
     var title: String {
@@ -104,7 +104,7 @@ enum CoverMaterial: String, Codable, CaseIterable {
     }
 }
 
-enum CoverLayout: String, Codable, CaseIterable {
+enum CoverLayout: String, Codable, CaseIterable, Sendable {
     case template, text, full
 
     var title: String {
@@ -112,9 +112,9 @@ enum CoverLayout: String, Codable, CaseIterable {
     }
 }
 
-enum Finish: String, Codable { case square, rounded, whiteBorder }
+enum Finish: String, Codable, Sendable { case square, rounded, whiteBorder }
 
-enum PhotoEdge: String, Codable {
+enum PhotoEdge: String, Codable, Sendable {
     case original, rounded, soft, pressed, wash
 
     var title: String {
@@ -125,8 +125,8 @@ enum PhotoEdge: String, Codable {
     }
 }
 
-enum TextAlign: String, Codable { case left, center, right }
-enum TextFont: String, Codable {
+enum TextAlign: String, Codable, Sendable { case left, center, right }
+enum TextFont: String, Codable, Sendable {
     case serif, sans, round, mono, hand
     var family: String {
         switch self {
@@ -135,15 +135,15 @@ enum TextFont: String, Codable {
         }
     }
 }
-enum TextWeight: String, Codable {
+enum TextWeight: String, Codable, Sendable {
     case light, regular, medium, bold
     var value: CGFloat {
         switch self { case .light: return 300; case .regular: return 400; case .medium: return 500; case .bold: return 700 }
     }
 }
-enum TextBack: String, Codable { case none, paper, ink }
+enum TextBack: String, Codable, Sendable { case none, paper, ink }
 
-enum PageLayout: String, Codable, CaseIterable {
+enum PageLayout: String, Codable, CaseIterable, Sendable {
     case grid, feature, band, matted, edition
 
     var title: String {
@@ -196,7 +196,7 @@ enum PageLayout: String, Codable, CaseIterable {
 
 // MARK: - placement & text
 
-struct Placement: Codable, Equatable {
+struct Placement: Codable, Equatable, Sendable {
     var scale: CGFloat = 1
     var x: CGFloat = 0
     var y: CGFloat = 0
@@ -205,7 +205,7 @@ struct Placement: Codable, Equatable {
     var isDefault: Bool { self == Placement() }
 }
 
-struct TextStyle: Codable {
+struct TextStyle: Codable, Sendable {
     var placement: Placement = Placement()
     var color: UInt32? = nil
     var align: TextAlign = .left
@@ -219,7 +219,7 @@ struct TextStyle: Codable {
     var back: TextBack = .none
 }
 
-struct TextBox: Codable, Identifiable {
+struct TextBox: Codable, Identifiable, Sendable {
     var text: String = ""
     var style: TextStyle = TextStyle(align: .center)
     var id: String = UUID().uuidString
@@ -227,7 +227,7 @@ struct TextBox: Codable, Identifiable {
 
 // MARK: - photos & pages
 
-struct BookPhoto: Codable, Identifiable {
+struct BookPhoto: Codable, Identifiable, Sendable {
     var image: String = UUID().uuidString
     var zoom: CGFloat = 1
     var x: CGFloat = 0
@@ -247,7 +247,7 @@ struct BookPhoto: Codable, Identifiable {
     }
 }
 
-struct BookPage: Codable, Identifiable {
+struct BookPage: Codable, Identifiable, Sendable {
     var caption: String = ""
     var layout: PageLayout = .grid
     var paper: BookStyle? = nil
@@ -262,7 +262,7 @@ struct BookPage: Codable, Identifiable {
 
 // MARK: - book
 
-struct PhotoBook: Codable, Identifiable {
+struct PhotoBook: Codable, Identifiable, Sendable {
     var title: String = "未命名照片书"
     var subtitle: String = ""
     var style: BookStyle = .ivory
@@ -381,7 +381,6 @@ final class FolioStore {
     let imagesDir: URL
     private let indexURL: URL
     private(set) var books: [PhotoBook] = []
-    private var cache: [String: UIImage] = [:]
 
     private init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -456,7 +455,6 @@ final class FolioStore {
         guard let data = resized.jpegData(compressionQuality: 0.92) else { return nil }
         let photo = BookPhoto()
         try? data.write(to: file(for: photo.image), options: .atomic)
-        cache[photo.image] = resized
         return photo
     }
 
@@ -472,39 +470,8 @@ final class FolioStore {
     }
 
     /// The stored copy of an image at most `edge` px on its long side.
+    /// Decoding goes through the shared thread-safe cache (ImageIO thumbnail).
     func image(_ image: String, edge: CGFloat = 900) -> UIImage? {
-        let key = "\(image)@\(Int(edge))"
-        if let c = cache[key] { return c }
-        var loaded: UIImage?
-        if image.hasPrefix("sample_") {
-            let name = String(image.dropFirst("sample_".count))
-            if FolioSamples.names.contains(name) {
-                loaded = UIImage(named: name) ?? loadBundled(name)
-            }
-        } else {
-            let url = file(for: image)
-            if let data = try? Data(contentsOf: url) {
-                loaded = UIImage(data: data)
-            }
-        }
-        guard var ui = loaded else { return nil }
-        let w = ui.size.width, h = ui.size.height
-        let k = edge / max(w, h)
-        if k < 1 {
-            let size = CGSize(width: max(1, (w * k).rounded()), height: max(1, (h * k).rounded()))
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            ui = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-                ui.draw(in: CGRect(origin: .zero, size: size))
-            }
-        }
-        cache[key] = ui
-        return ui
-    }
-
-    private func loadBundled(_ name: String) -> UIImage? {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "jpg"),
-              let data = try? Data(contentsOf: url) else { return nil }
-        return UIImage(data: data)
+        FolioImageCache.shared.image(image, edge: edge)
     }
 }
