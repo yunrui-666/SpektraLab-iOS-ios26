@@ -26,6 +26,10 @@ struct PhotoRecipe: Codable, Equatable, Sendable {
     var dateBackStyle: String
     var dateBackPlacement: String
     var dateBackCorner: String
+    /// The finishing grade that sits outside the engine: style LUT, white
+    /// balance, HSL/curve, crop/rotate and tilt-shift. Optional so manifests
+    /// written before the grade existed still decode.
+    var grade: GradeRecipe?
 
     /// The look a newly imported photograph starts with.
     static var standard: PhotoRecipe {
@@ -40,7 +44,8 @@ struct PhotoRecipe: Codable, Equatable, Sendable {
                            dateBackEnabled: false,
                            dateBackStyle: DateBackStyle.lcd.rawValue,
                            dateBackPlacement: DateBackPlacement.frame.rawValue,
-                           dateBackCorner: DateBackCorner.br.rawValue)
+                           dateBackCorner: DateBackCorner.br.rawValue,
+                           grade: nil)
     }
 
     /// Parameters from an older library may not have every key this build

@@ -22,6 +22,11 @@ import UniformTypeIdentifiers
 struct FilmShot: Identifiable, Equatable {
     let id = UUID()
     let data: Data
+    /// The style LUT picked in the camera, passed to the darkroom as a recipe
+    /// (a single shot is graded there, not baked into its pixels).
+    var styleID: String? = nil
+    /// JPEG for photos, DNG for RAW.
+    var typeHint: UTType = .jpeg
 }
 
 /// The five optical blend modes of the double exposure (先叠光后显影).
@@ -181,6 +186,12 @@ final class FilmCameraController: NSObject, ObservableObject {
     @Published private(set) var recordingSeconds = 0
     /// The custom LUT style overriding the film preview, when set.
     @Published private(set) var selectedStyleID: String?
+    /// Tilt-shift blur strength (0 = off, 0...1).
+    @Published private(set) var tiltShift: Double = 0
+    /// Burst capture: five frames filed straight on the wall.
+    @Published private(set) var burstEnabled = false
+    /// Finished burst, consumed and cleared by the camera screen.
+    @Published var burstShots: [FilmShot]?
     /// Transient status line shown by the camera screen.
     @Published var notice: String?
 
@@ -191,6 +202,11 @@ final class FilmCameraController: NSObject, ObservableObject {
 
     private let movieOutput = AVCaptureMovieFileOutput()
     private var movieAttached = false
+    private var audioInput: AVCaptureDeviceInput?
+    private var audioAttached = false
+    private var burstRemaining = 0
+    private var burstCollector: [FilmShot] = []
+    private static let burstFrames = 5
     private var recordTimer: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
     private var livePhotoData: Data?
@@ -505,6 +521,26 @@ final class FilmCameraController: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - tilt-shift, burst
+
+    /// Cycle tilt-shift: off → 45% → 80% → off.
+    func cycleTiltShift() {
+        if tiltShift < 0.01 {
+            tiltShift = 0.45
+        } else if tiltShift < 0.6 {
+            tiltShift = 0.8
+        } else {
+            tiltShift = 0
+        }
+        renderer.setTiltShift(Float(tiltShift))
+        flashNotice(tiltShift < 0.01 ? "移轴虚化已关闭" : "移轴虚化 \(Int((tiltShift * 100).rounded()))%")
+    }
+
+    func toggleBurst() {
+        burstEnabled.toggle()
+        flashNotice(burstEnabled ? "连拍 \(Self.burstFrames) 张已开启" : "连拍已关闭")
+    }
+
     // MARK: - capture modes, shutter sound, RAW
 
     func cycleShutterSound() {
@@ -550,6 +586,15 @@ final class FilmCameraController: NSObject, ObservableObject {
             session.addOutput(movieOutput)
             movieAttached = true
         }
+        if !audioAttached,
+           AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+           let audio = AVCaptureDevice.default(for: .audio),
+           let input = try? AVCaptureDeviceInput(device: audio),
+           session.canAddInput(input) {
+            session.addInput(input)
+            audioInput = input
+            audioAttached = true
+        }
         session.commitConfiguration()
         configureHighFrameRate()
         applyConnectionOrientation()
@@ -562,6 +607,11 @@ final class FilmCameraController: NSObject, ObservableObject {
         if movieAttached {
             session.removeOutput(movieOutput)
             movieAttached = false
+        }
+        if audioAttached, let audioInput {
+            session.removeInput(audioInput)
+            self.audioInput = nil
+            audioAttached = false
         }
         if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
         if photoOutput.isLivePhotoCaptureSupported {
@@ -608,11 +658,37 @@ final class FilmCameraController: NSObject, ObservableObject {
         }
     }
 
+    /// Attach the microphone once the system has granted audio access.
+    private func ensureAudioInput() {
+        guard !audioAttached,
+              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              let audio = AVCaptureDevice.default(for: .audio),
+              let input = try? AVCaptureDeviceInput(device: audio) else { return }
+        session.beginConfiguration()
+        if session.canAddInput(input) {
+            session.addInput(input)
+            audioInput = input
+            audioAttached = true
+        }
+        session.commitConfiguration()
+        applyMovieOrientation()
+    }
+
     func toggleRecording() {
         guard captureMode == .video else { return }
         if movieOutput.isRecording {
             movieOutput.stopRecording()
             return
+        }
+        let audioStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        if audioStatus == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { granted in
+                Task { @MainActor [weak self] in
+                    if granted { self?.ensureAudioInput() }
+                }
+            }
+        } else if audioStatus == .authorized {
+            ensureAudioInput()
         }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("OnePhoto-\(UUID().uuidString).mov")
@@ -925,53 +1001,65 @@ final class FilmCameraController: NSObject, ObservableObject {
 
     private func capture() {
         guard !isCapturing else { return }
-        isCapturing = true
         // Shutter signature (TRED's six profiles; silent skips playback).
         if let sound = shutterSound.soundID {
             AudioServicesPlaySystemSound(sound)
         }
 
-        // RAW (DNG) path: the bracket goes straight to the system library.
+        // Burst: five frames in a row, filed straight on the wall.
+        if burstEnabled, captureMode == .photo, !rawEnabled {
+            isCapturing = true
+            burstCollector = []
+            burstRemaining = Self.burstFrames
+            captureOnePhoto()
+            return
+        }
+
+        isCapturing = true
+
+        // RAW (DNG) path: filed in the system library and handed to the
+        // darkroom so it is developed, not only stored.
         if rawEnabled, captureMode == .photo,
            let rawFormat = photoOutput.availableRawPhotoPixelFormatTypes.first.map({ ($0 as NSNumber).uint32Value }) {
             let settings = AVCapturePhotoSettings(rawPixelFormatType: rawFormat)
-            if hasFlash {
-                let mode: AVCaptureDevice.FlashMode
-                switch flash {
-                case .off: mode = .off
-                case .auto: mode = .auto
-                case .on: mode = .on
-                }
-                if photoOutput.supportedFlashModes.contains(mode) {
-                    settings.flashMode = mode
-                }
-            }
+            applyFlash(to: settings)
             settings.photoQualityPrioritization = .quality
             photoOutput.capturePhoto(with: settings, delegate: self)
             return
         }
 
-        let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
-        if hasFlash {
-            let mode: AVCaptureDevice.FlashMode
-            switch flash {
-            case .off: mode = .off
-            case .auto: mode = .auto
-            case .on: mode = .on
-            }
-            if photoOutput.supportedFlashModes.contains(mode) {
-                settings.flashMode = mode
-            }
-        }
-        settings.photoQualityPrioritization = .quality
         liveCaptureActive = false
         if captureMode == .live && photoOutput.isLivePhotoCaptureSupported {
             let movieURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("Live-\(UUID().uuidString).mov")
-            settings.livePhotoMovieFileURL = movieURL
             livePhotoData = nil
             liveMovieURL = nil
             liveCaptureActive = true
+            captureOnePhoto(liveMovieURL: movieURL)
+            return
+        }
+        captureOnePhoto()
+    }
+
+    private func applyFlash(to settings: AVCapturePhotoSettings) {
+        guard hasFlash else { return }
+        let mode: AVCaptureDevice.FlashMode
+        switch flash {
+        case .off: mode = .off
+        case .auto: mode = .auto
+        case .on: mode = .on
+        }
+        if photoOutput.supportedFlashModes.contains(mode) {
+            settings.flashMode = mode
+        }
+    }
+
+    private func captureOnePhoto(liveMovieURL: URL? = nil) {
+        let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+        applyFlash(to: settings)
+        settings.photoQualityPrioritization = .quality
+        if let liveMovieURL {
+            settings.livePhotoMovieFileURL = liveMovieURL
         }
         photoOutput.capturePhoto(with: settings, delegate: self)
     }
@@ -999,13 +1087,70 @@ final class FilmCameraController: NSObject, ObservableObject {
         liveMovieURL = nil
         isCapturing = false
         Task { @MainActor [weak self] in
+            guard let self else { return }
+            // The paired movie gets the same white balance / tilt-shift /
+            // style the still was baked with, so motion and still agree.
+            let gradedMovie = await self.gradedLiveMovie(from: movie,
+                                                         gains: self.whiteBalanceGains,
+                                                         styleID: self.selectedStyleID,
+                                                         tilt: self.tiltShift)
             do {
-                try await PhotoLibrary.saveLivePhoto(photo: photo, video: movie)
-                self?.flashNotice("实况照片已保存到相册")
+                try await PhotoLibrary.saveLivePhoto(photo: photo, video: gradedMovie)
+                self.flashNotice("实况照片已保存到相册")
             } catch {
-                self?.flashNotice("实况保存失败：\(error.localizedDescription)")
+                self.flashNotice("实况保存失败：\(error.localizedDescription)")
             }
         }
+    }
+
+    /// Grade the Live Photo's paired movie with the same look the still got.
+    /// Returns the source URL when nothing needs grading or the export fails.
+    private func gradedLiveMovie(from source: URL, gains: SIMD3<Float>,
+                                 styleID: String?, tilt: Double) async -> URL {
+        let needsGrade = abs(gains.x - 1) > 0.001 || abs(gains.y - 1) > 0.001
+            || abs(gains.z - 1) > 0.001 || styleID != nil || tilt > 0.001
+        guard needsGrade else { return source }
+        let asset = AVURLAsset(url: source)
+        let cube = styleID.flatMap { StyleLUTLibrary.shared.colorCubeData(for: $0) }
+        let composition = AVVideoComposition(asset: asset) { request in
+            var image = request.sourceImage
+            if abs(gains.x - 1) > 0.001 || abs(gains.y - 1) > 0.001 || abs(gains.z - 1) > 0.001,
+               let filter = CIFilter(name: "CIColorMatrix") {
+                filter.setValue(image, forKey: kCIInputImageKey)
+                filter.setValue(CIVector(x: CGFloat(gains.x), y: 0, z: 0, w: 0), forKey: "inputRVector")
+                filter.setValue(CIVector(x: 0, y: CGFloat(gains.y), z: 0, w: 0), forKey: "inputGVector")
+                filter.setValue(CIVector(x: 0, y: 0, z: CGFloat(gains.z), w: 0), forKey: "inputBVector")
+                filter.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+                if let out = filter.outputImage { image = out }
+            }
+            if let cube, let filter = CIFilter(name: "CIColorCube") {
+                filter.setValue(image, forKey: kCIInputImageKey)
+                filter.setValue(cube.size, forKey: "inputCubeDimension")
+                filter.setValue(cube.data, forKey: "inputCubeData")
+                if let out = filter.outputImage { image = out }
+            }
+            if tilt > 0.001 {
+                image = PostGrade.tiltShift(image, strength: tilt)
+            }
+            request.finish(with: image, context: nil)
+        }
+        guard let export = AVAssetExportSession(asset: asset,
+                                                presetName: AVAssetExportPresetHighestQuality) else {
+            return source
+        }
+        export.videoComposition = composition
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Live-graded-\(UUID().uuidString).mov")
+        export.outputURL = out
+        export.outputFileType = .mov
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            export.exportAsynchronously { continuation.resume() }
+        }
+        if export.status == .completed, FileManager.default.fileExists(atPath: out.path) {
+            return out
+        }
+        try? FileManager.default.removeItem(at: out)
+        return source
     }
 
     fileprivate func finishRecording(url: URL, errorMessage: String?) {
@@ -1036,6 +1181,8 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
         if let error {
             let message = error.localizedDescription
             Task { @MainActor [weak self] in
+                self?.burstRemaining = 0
+                self?.burstCollector = []
                 self?.isCapturing = false
                 self?.liveCaptureActive = false
                 self?.errorMessage = "拍摄失败：\(message)"
@@ -1053,15 +1200,18 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
                 }
                 do {
                     try await PhotoLibrary.saveData(raw, uti: "com.adobe.raw-image")
-                    self.flashNotice("RAW（DNG）已保存到相册")
                 } catch {
-                    self.flashNotice("RAW 保存失败：\(error.localizedDescription)")
+                    self.flashNotice("RAW 保存到相册失败：\(error.localizedDescription)")
                 }
+                // Hand the DNG to the darkroom so it is developed, not only filed.
+                self.shot = FilmShot(data: raw, styleID: self.selectedStyleID, typeHint: .dng)
             }
             return
         }
         guard let data = photo.fileDataRepresentation() else {
             Task { @MainActor [weak self] in
+                self?.burstRemaining = 0
+                self?.burstCollector = []
                 self?.isCapturing = false
                 self?.errorMessage = "拍摄失败：没有照片数据"
             }
@@ -1070,34 +1220,69 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             if self.liveCaptureActive {
-                self.handleLivePhoto(data: data)
+                // Live Photo saves straight to Photos, so the look is baked in.
+                let processed = self.processStill(data, bakeStyle: true)
+                self.handleLivePhoto(data: processed)
                 return
             }
-            let upright = Self.uprightJPEG(from: data)
-            let exposed = Self.applyingWhiteBalance(upright, gains: self.whiteBalanceGains)
-            let styled: Data
-            if let styleID = self.selectedStyleID,
-               let graded = StyleLUTLibrary.shared.applyLUT(to: exposed, styleID: styleID) {
-                styled = graded
-            } else {
-                styled = exposed
+            // Burst frames are filed without the editor, so the look is baked.
+            if self.burstRemaining > 0 {
+                let frame = FilmShot(data: self.processStill(data, bakeStyle: true))
+                self.burstCollector.append(frame)
+                self.burstRemaining -= 1
+                if self.burstRemaining > 0 {
+                    self.captureOnePhoto()
+                } else {
+                    self.burstShots = self.burstCollector
+                    self.burstCollector = []
+                    self.isCapturing = false
+                }
+                return
             }
+            // A single frame is handed to the darkroom with the style attached
+            // as a recipe, so it can be swapped later instead of welded in.
+            let processed = self.processStill(data, bakeStyle: false)
             self.isCapturing = false
             if self.doubleExposureEnabled {
                 if let first = self.pendingExposure {
-                    let blended = Self.blend(first: first, second: styled,
+                    let blended = Self.blend(first: first, second: processed,
                                              mode: self.doubleExposureMode)
                     self.pendingExposure = nil
                     self.pendingExposureImage = nil
-                    self.shot = FilmShot(data: blended ?? styled)
+                    self.shot = FilmShot(data: blended ?? processed,
+                                         styleID: self.selectedStyleID,
+                                         typeHint: .jpeg)
                 } else {
-                    self.pendingExposure = styled
-                    self.pendingExposureImage = UIImage(data: styled)
+                    self.pendingExposure = processed
+                    self.pendingExposureImage = UIImage(data: processed)
                 }
             } else {
-                self.shot = FilmShot(data: styled)
+                self.shot = FilmShot(data: processed,
+                                     styleID: self.selectedStyleID,
+                                     typeHint: .jpeg)
             }
         }
+    }
+
+    /// Upright → white balance → tilt-shift → (optionally) style LUT.
+    private func processStill(_ data: Data, bakeStyle: Bool) -> Data {
+        let upright = Self.uprightJPEG(from: data)
+        var out = Self.applyingWhiteBalance(upright, gains: whiteBalanceGains)
+        if tiltShift > 0.001 {
+            out = Self.applyingTiltShift(out, strength: tiltShift)
+        }
+        if bakeStyle, let styleID = selectedStyleID,
+           let graded = StyleLUTLibrary.shared.applyLUT(to: out, styleID: styleID) {
+            out = graded
+        }
+        return out
+    }
+
+    private static func applyingTiltShift(_ data: Data, strength: Double) -> Data {
+        guard let image = CIImage(data: data) else { return data }
+        let tilted = PostGrade.tiltShift(image, strength: strength)
+        guard let cg = PostGrade.context.createCGImage(tilted, from: image.extent) else { return data }
+        return UIImage(cgImage: cg).jpegData(compressionQuality: 0.95) ?? data
     }
 
     /// Bake the colour temperature / tint gains into the capture, so the

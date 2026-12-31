@@ -134,6 +134,97 @@ struct DecodedFrame: @unchecked Sendable {
         return cropped(to: crop)
     }
 
+    /// A centred crop to a long/short ratio, keeping the frame's orientation.
+    func centerCropped(longShort ratio: CGFloat) -> DecodedFrame {
+        guard ratio.isFinite, ratio > 0 else { return self }
+        let sourceAspect = CGFloat(width) / CGFloat(max(height, 1))
+        let target = sourceAspect >= 1 ? ratio : 1 / ratio
+        let crop = ImageDecoder.centerCrop(width: width, height: height, targetAspect: target)
+        return cropped(to: crop)
+    }
+
+    /// The LibRaw fallback path: rotate/flip the float frame in place (the
+    /// Core Image path does this on the GPU before rendering).
+    func rotated(quarterTurns: Int, flipH: Bool, flipV: Bool) -> DecodedFrame {
+        let turns = ((quarterTurns % 4) + 4) % 4
+        guard turns != 0 || flipH || flipV else { return self }
+        var src = self
+        if flipH { src = src.flipped(horizontal: true) }
+        if flipV { src = src.flipped(horizontal: false) }
+        switch turns {
+        case 1: return src.rotated(clockwise: 1)
+        case 2: return src.rotated(clockwise: 2)
+        case 3: return src.rotated(clockwise: 3)
+        default: return src
+        }
+    }
+
+    private func flipped(horizontal: Bool) -> DecodedFrame {
+        var output = [Float](repeating: 0, count: width * height * 3)
+        pixels.withUnsafeBufferPointer { source in
+            guard let source = source.baseAddress else { return }
+            output.withUnsafeMutableBufferPointer { dest in
+                guard let dest = dest.baseAddress else { return }
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let sx = horizontal ? width - 1 - x : x
+                        let sy = horizontal ? y : height - 1 - y
+                        let from = (sy * width + sx) * 3
+                        let to = (y * width + x) * 3
+                        dest[to] = source[from]
+                        dest[to + 1] = source[from + 1]
+                        dest[to + 2] = source[from + 2]
+                    }
+                }
+            }
+        }
+        return DecodedFrame(pixels: FloatRGBPixels(output), width: width, height: height)
+    }
+
+    private func rotated(clockwise turns: Int) -> DecodedFrame {
+        if turns == 2 {
+            var output = [Float](repeating: 0, count: width * height * 3)
+            pixels.withUnsafeBufferPointer { source in
+                guard let source = source.baseAddress else { return }
+                output.withUnsafeMutableBufferPointer { dest in
+                    guard let dest = dest.baseAddress else { return }
+                    let total = width * height
+                    for i in 0..<total {
+                        let from = (total - 1 - i) * 3
+                        let to = i * 3
+                        dest[to] = source[from]
+                        dest[to + 1] = source[from + 1]
+                        dest[to + 2] = source[from + 2]
+                    }
+                }
+            }
+            return DecodedFrame(pixels: FloatRGBPixels(output), width: width, height: height)
+        }
+        let newWidth = height
+        let newHeight = width
+        var output = [Float](repeating: 0, count: newWidth * newHeight * 3)
+        pixels.withUnsafeBufferPointer { source in
+            guard let source = source.baseAddress else { return }
+            output.withUnsafeMutableBufferPointer { dest in
+                guard let dest = dest.baseAddress else { return }
+                for y in 0..<newHeight {
+                    for x in 0..<newWidth {
+                        // new(x, y) = old(y, height - 1 - x) for clockwise 1;
+                        // clockwise 3 is the counter-clockwise relation.
+                        let sx = turns == 1 ? y : (height - 1 - y)
+                        let sy = turns == 1 ? (height - 1 - x) : x
+                        let from = (sy * width + sx) * 3
+                        let to = (y * newWidth + x) * 3
+                        dest[to] = source[from]
+                        dest[to + 1] = source[from + 1]
+                        dest[to + 2] = source[from + 2]
+                    }
+                }
+            }
+        }
+        return DecodedFrame(pixels: FloatRGBPixels(output), width: newWidth, height: newHeight)
+    }
+
     private func cropped(to crop: (x: Int, y: Int, width: Int, height: Int)) -> DecodedFrame {
         guard crop.width != width || crop.height != height else { return self }
         var output = [Float](repeating: 0, count: crop.width * crop.height * 3)
@@ -235,7 +326,9 @@ enum ImageDecoder {
     /// - Parameter maxLongEdge: the long edge to scale to, or `nil` for no
     ///   scaling (the export path).
     static func decode(data: Data, maxLongEdge: Int?, typeHint: UTType? = nil,
-                       aspect: CGFloat? = nil, targetAspect: CGFloat? = nil) throws -> DecodedFrame {
+                       aspect: CGFloat? = nil, targetAspect: CGFloat? = nil,
+                       rotationQuarterTurns: Int = 0, flipH: Bool = false, flipV: Bool = false,
+                       userCropAspect: CGFloat? = nil) throws -> DecodedFrame {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             throw DecodeError.unreadable("not an image this system recognises")
         }
@@ -277,7 +370,10 @@ enum ImageDecoder {
                 } else {
                     do {
                         return try pixels(from: output, maxLongEdge: maxLongEdge,
-                                          aspect: aspect, targetAspect: targetAspect)
+                                          aspect: aspect, targetAspect: targetAspect,
+                                          rotationQuarterTurns: rotationQuarterTurns,
+                                          flipH: flipH, flipV: flipV,
+                                          userCropAspect: userCropAspect)
                     } catch {
                         NSLog("SpektraLab Core Image RAW path failed for %@: %@",
                               identifier ?? "unknown", error.localizedDescription)
@@ -291,10 +387,13 @@ enum ImageDecoder {
             // iOS. Fall back to the same pinned LibRaw release and the same
             // linear-ProPhoto policy the Mac engine uses.
             do {
-                return try decodeWithLibRaw(data: data, typeHint: resolvedHint,
-                                            identifier: identifier,
-                                            maxLongEdge: maxLongEdge,
-                                            aspect: aspect, targetAspect: targetAspect)
+                let raw = try decodeWithLibRaw(data: data, typeHint: resolvedHint,
+                                               identifier: identifier,
+                                               maxLongEdge: maxLongEdge,
+                                               aspect: aspect, targetAspect: targetAspect)
+                return orientedFallback(raw, quarterTurns: rotationQuarterTurns,
+                                        flipH: flipH, flipV: flipV,
+                                        userCropAspect: userCropAspect)
             } catch {
                 guard !authoritativeRAW else { throw error }
                 // The RAW UTI came from a byte signature, not ImageIO or the
@@ -307,7 +406,10 @@ enum ImageDecoder {
         }
         if let image = CIImage(data: data, options: [.applyOrientationProperty: true]) {
             return try pixels(from: image, maxLongEdge: maxLongEdge,
-                              aspect: aspect, targetAspect: targetAspect)
+                              aspect: aspect, targetAspect: targetAspect,
+                              rotationQuarterTurns: rotationQuarterTurns,
+                              flipH: flipH, flipV: flipV,
+                              userCropAspect: userCropAspect)
         }
 
         // A TIFF-based RAW can arrive here when ImageIO reports public.tiff
@@ -319,17 +421,32 @@ enum ImageDecoder {
                     "Core Image could not decode this TIFF; \(rawFailure.localizedDescription)")
             }
             do {
-                return try decodeWithLibRaw(data: data, typeHint: resolvedHint,
-                                            identifier: rawIdentifier(source: source,
-                                                                      typeHint: resolvedHint),
-                                            maxLongEdge: maxLongEdge,
-                                            aspect: aspect, targetAspect: targetAspect)
+                let raw = try decodeWithLibRaw(data: data, typeHint: resolvedHint,
+                                               identifier: rawIdentifier(source: source,
+                                                                         typeHint: resolvedHint),
+                                               maxLongEdge: maxLongEdge,
+                                               aspect: aspect, targetAspect: targetAspect)
+                return orientedFallback(raw, quarterTurns: rotationQuarterTurns,
+                                        flipH: flipH, flipV: flipV,
+                                        userCropAspect: userCropAspect)
             } catch {
                 throw DecodeError.unreadable(
                     "Core Image could not decode this TIFF; \(error.localizedDescription)")
             }
         }
         throw DecodeError.unreadable("Core Image could not decode this image")
+    }
+
+    /// LibRaw has no rotation/crop knobs, so the fallback frame is transformed
+    /// in memory after it comes back.
+    private static func orientedFallback(_ frame: DecodedFrame, quarterTurns: Int,
+                                         flipH: Bool, flipV: Bool,
+                                         userCropAspect: CGFloat?) -> DecodedFrame {
+        var out = frame.rotated(quarterTurns: quarterTurns, flipH: flipH, flipV: flipV)
+        if let userCropAspect {
+            out = out.centerCropped(longShort: userCropAspect)
+        }
+        return out
     }
 
     private static func decodeWithLibRaw(data: Data, typeHint: UTType?,
@@ -497,7 +614,9 @@ enum ImageDecoder {
     /// intermediate or a hand-written colour matrix.
     private static func pixels(from source: CIImage, maxLongEdge: Int?,
                                aspect: CGFloat? = nil,
-                               targetAspect: CGFloat? = nil) throws -> DecodedFrame {
+                               targetAspect: CGFloat? = nil,
+                               rotationQuarterTurns: Int = 0, flipH: Bool = false,
+                               flipV: Bool = false, userCropAspect: CGFloat? = nil) throws -> DecodedFrame {
         guard let colorSpace = linearProPhoto else {
             throw DecodeError.unreadable("linear ProPhoto RGB is unavailable")
         }
@@ -505,6 +624,27 @@ enum ImageDecoder {
         var sourceExtent = image.extent
         guard !sourceExtent.isInfinite, !sourceExtent.isEmpty else {
             throw DecodeError.emptyImage
+        }
+        let turns = ((rotationQuarterTurns % 4) + 4) % 4
+        if turns != 0 || flipH || flipV {
+            if flipH { image = image.transformed(by: CGAffineTransform(scaleX: -1, y: 1)) }
+            if flipV { image = image.transformed(by: CGAffineTransform(scaleX: 1, y: -1)) }
+            if turns != 0 {
+                image = image.transformed(by: CGAffineTransform(rotationAngle: CGFloat(turns) * .pi / 2))
+            }
+            let e = image.extent
+            image = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+            sourceExtent = image.extent
+        }
+        if let userCropAspect {
+            let crop = centerCrop(width: Int(sourceExtent.width.rounded()),
+                                  height: Int(sourceExtent.height.rounded()),
+                                  aspect: userCropAspect)
+            sourceExtent = CGRect(x: sourceExtent.origin.x + CGFloat(crop.x),
+                                  y: sourceExtent.origin.y + CGFloat(crop.y),
+                                  width: CGFloat(crop.width),
+                                  height: CGFloat(crop.height))
+            image = image.cropped(to: sourceExtent)
         }
         if let targetAspect {
             let crop = centerCrop(width: Int(sourceExtent.width.rounded()),

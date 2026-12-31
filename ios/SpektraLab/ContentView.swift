@@ -85,6 +85,8 @@ struct EditorView: View {
     @State private var showingExport = false
     @State private var showingDiagnostics = false
     @State private var showingFilmEffects = false
+    @State private var showingColorGrade = false
+    @State private var showingStyleSheet = false
     @State private var hiddenError: String?
     @State private var deck: Deck = .film
     @State private var immersive = false
@@ -167,6 +169,13 @@ struct EditorView: View {
         }
         .sheet(isPresented: $showingDiagnostics) { diagnosticsSheet }
         .sheet(isPresented: $showingFilmEffects) { FilmEffectsSheet(model: model) }
+        .sheet(isPresented: $showingColorGrade) { ColorGradeSheet(model: model) }
+        .sheet(isPresented: $showingStyleSheet) {
+            StyleLUTSheet(selectedID: model.styleID) { id in
+                showingStyleSheet = false
+                model.setStyleID(id)
+            }
+        }
 #if DEBUG
         .task {
             let environment = ProcessInfo.processInfo.environment
@@ -281,6 +290,18 @@ struct EditorView: View {
                                     }
                                 } label: {
                                     Label("复制这张照片的配方", systemImage: "doc.on.doc")
+                                }
+                                Button {
+                                    if let code = model.recipeCode {
+                                        UIPasteboard.general.string = code
+                                        copyToast = true
+                                        Task { @MainActor in
+                                            try? await Task.sleep(for: .seconds(2))
+                                            copyToast = false
+                                        }
+                                    }
+                                } label: {
+                                    Label("复制配方口令（发给别人）", systemImage: "text.badge.plus")
                                 }
                             }
                             Button {
@@ -571,6 +592,7 @@ struct EditorView: View {
     private var adjustPanel: some View {
         ScrollView {
             VStack(spacing: 9) {
+                gradeControls
                 effectControls
                 ForEach(ParamCatalog.all) { control in
                     ParamSlider(control: control,
@@ -582,6 +604,78 @@ struct EditorView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
         }
+    }
+
+    /// The finishing grade strip: histogram, style LUT, HSL/curve sheet and
+    /// the crop / white-balance sheet.
+    private var gradeControls: some View {
+        VStack(spacing: 7) {
+            HistogramView(histogram: model.histogram)
+                .frame(height: 54)
+            HStack(spacing: 7) {
+                Button {
+                    showingColorGrade = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "paintpalette")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("HSL · 曲线")
+                            .font(.system(size: 11, weight: .semibold))
+                        if model.styleID != nil {
+                            Text("· \(styleTag)")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(Color.labRed)
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(Color.labCream)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background(Color.white.opacity(0.045),
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("色彩分级 HSL 与曲线")
+
+                Button {
+                    // tap cycles: none → open picker handled by sheet below
+                    showingStyleSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "camera.filters")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(model.styleID == nil ? "风格" : styleTag)
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(model.styleID == nil ? Color.labCream : Color.labRed)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background(Color.white.opacity(0.045),
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(model.styleID == nil ? Color.white.opacity(0.08)
+                                                         : Color.labRed.opacity(0.55),
+                                    lineWidth: 1)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("特调风格 LUT")
+            }
+        }
+    }
+
+    private var styleTag: String {
+        guard let id = model.styleID,
+              let style = StyleLUTLibrary.shared.styles.first(where: { $0.id == id }) else {
+            return "风格"
+        }
+        return style.shortTag
     }
 
     private var effectControls: some View {
@@ -920,6 +1014,7 @@ struct FilmEffectsSheet: View {
     @ObservedObject var model: ViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var dataDraft = ""
+    @State private var showingStyleSheet = false
 
     var body: some View {
         NavigationStack {
@@ -931,6 +1026,9 @@ struct FilmEffectsSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     borderSection
+                    geometrySection
+                    whiteBalanceSection
+                    styleSection
                     dateSection
                     rebateSection
                 }
@@ -958,6 +1056,197 @@ struct FilmEffectsSheet: View {
                 model.setShootingDataText(dataDraft)
             }
         }
+        .sheet(isPresented: $showingStyleSheet) {
+            StyleLUTSheet(selectedID: model.styleID) { id in
+                showingStyleSheet = false
+                model.setStyleID(id)
+            }
+        }
+    }
+
+    // MARK: - crop / rotate / flip
+
+    private var geometrySection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("裁剪与旋转", systemImage: "crop.rotate")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if model.quarterTurns != 0 || model.flipH || model.flipV || model.cropAspectPreset != .original {
+                    Button("重置") { model.resetGeometry() }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.labRed)
+                }
+            }
+
+            HStack(spacing: 8) {
+                geometryButton(title: model.quarterTurns == 0 ? "旋转 90°" : "旋转 \(model.quarterTurns * 90)°",
+                               symbol: "rotate.right") {
+                    model.rotateClockwise()
+                }
+                geometryButton(title: model.flipH ? "水平翻转 · 开" : "水平翻转",
+                               symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                               active: model.flipH) {
+                    model.toggleFlipH()
+                }
+                geometryButton(title: model.flipV ? "垂直翻转 · 开" : "垂直翻转",
+                               symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down",
+                               active: model.flipV) {
+                    model.toggleFlipV()
+                }
+            }
+
+            Text("裁剪比例")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(CropAspectPreset.allCases) { preset in
+                        let selected = model.cropAspectPreset == preset
+                        Button {
+                            model.setCropAspectPreset(preset)
+                        } label: {
+                            Text(preset.title)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(selected ? Color.labCream : Color.secondary)
+                                .padding(.horizontal, 13)
+                                .frame(height: 32)
+                                .background(selected ? Color.labRed.opacity(0.18) : Color.white.opacity(0.045),
+                                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .stroke(selected ? Color.labRed.opacity(0.6) : Color.white.opacity(0.08),
+                                                lineWidth: 1)
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("裁剪比例 \(preset.title)")
+                    }
+                }
+            }
+            Text("旋转与裁剪在解码时完成，再进入暗房冲洗；比例按长边:短边裁切，保留原图横竖方向。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .effectCard()
+    }
+
+    private func geometryButton(title: String, symbol: String, active: Bool = false,
+                                action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 9, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(active ? Color.labRed : Color.labCream.opacity(0.9))
+            .frame(maxWidth: .infinity)
+            .frame(height: 50)
+            .background(active ? Color.labRed.opacity(0.14) : Color.white.opacity(0.045),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(active ? Color.labRed.opacity(0.55) : Color.white.opacity(0.08), lineWidth: 1)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - white balance
+
+    private var whiteBalanceSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("白平衡", systemImage: "thermometer.sun")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if model.kelvin != 6500 || model.tintTone != 0 {
+                    Button("重置") { model.resetWhiteBalance() }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.labRed)
+                }
+            }
+            VStack(spacing: 6) {
+                HStack {
+                    Text("色温").font(.footnote)
+                    Spacer()
+                    Text("\(Int(model.kelvin))K")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: Binding(get: { model.kelvin },
+                                      set: { model.setWhiteBalance(kelvin: $0, tint: model.tintTone) }),
+                       in: 2500...8500, step: 50)
+                    .tint(Color.labRed)
+            }
+            VStack(spacing: 6) {
+                HStack {
+                    Text("色调").font(.footnote)
+                    Spacer()
+                    Text(String(format: "%+.0f", model.tintTone))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: Binding(get: { model.tintTone },
+                                      set: { model.setWhiteBalance(kelvin: model.kelvin, tint: $0) }),
+                       in: -100...100, step: 1)
+                    .tint(Color.labRed)
+            }
+        }
+        .effectCard()
+    }
+
+    // MARK: - style LUT
+
+    private var styleSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("特调风格 LUT", systemImage: "camera.filters")
+                .font(.subheadline.weight(.semibold))
+            Text("22 款来自 TRED-FilmCamera 的特调 3D LUT。可在拍摄后随时更换，叠加在暗房冲洗的结果之上。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Button {
+                    showingStyleSheet = true
+                } label: {
+                    Text(model.styleID == nil ? "选择风格…" : "当前：\(styleName)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.labCream)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 40)
+                        .background(Color.labRed.opacity(model.styleID == nil ? 0.0 : 0.16),
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(model.styleID == nil ? Color.white.opacity(0.10)
+                                                             : Color.labRed.opacity(0.55),
+                                        lineWidth: 1)
+                        }
+                }
+                .buttonStyle(.plain)
+                if model.styleID != nil {
+                    Button("清除") { model.setStyleID(nil) }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 40)
+                }
+            }
+        }
+        .effectCard()
+    }
+
+    private var styleName: String {
+        guard let id = model.styleID,
+              let style = StyleLUTLibrary.shared.styles.first(where: { $0.id == id }) else {
+            return "无"
+        }
+        return style.name
     }
 
     private var borderSection: some View {

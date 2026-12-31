@@ -80,6 +80,20 @@ final class ViewModel: ObservableObject {
     @Published private(set) var galleryWhiteBorder = false
     @Published private(set) var exifPlaqueEnabled = false
 
+    /// The finishing grade outside the engine: style LUT, white balance,
+    /// crop/rotate, tilt-shift, HSL mixer and tone curve.
+    @Published private(set) var styleID: String?
+    @Published private(set) var kelvin: Double = 6500
+    @Published private(set) var tintTone: Double = 0
+    @Published private(set) var cropAspectPreset: CropAspectPreset = .original
+    @Published private(set) var quarterTurns: Int = 0
+    @Published private(set) var flipH = false
+    @Published private(set) var flipV = false
+    @Published private(set) var tiltShift: Double = 0
+    @Published private(set) var hsl: [String: Double] = [:]
+    @Published private(set) var curve: [Double] = ToneCurve.neutral
+    @Published private(set) var histogram: PostGrade.Histogram = .empty
+
     /// The catalogue, read at launch.
     @Published private(set) var catalog = StockCatalog(films: [], papers: [], slides: [])
 
@@ -384,7 +398,9 @@ final class ViewModel: ObservableObject {
     /// File a camera capture and go straight back to the editor (the wash),
     /// with the film picked in the camera as the default. The editor's first
     /// render is the only development pass for the shot.
-    func importCapturedPhoto(data: Data, filmStock stock: String) async {
+    func importCapturedPhoto(data: Data, filmStock stock: String,
+                             styleID: String? = nil,
+                             typeHint: UTType? = .jpeg) async {
         guard libraryBusy == nil else { return }
         guard engine != nil else {
             libraryMessage = "引擎还在准备，请稍后再试"
@@ -394,12 +410,15 @@ final class ViewModel: ObservableObject {
         libraryBusy = "正在保存拍摄的照片…"
         do {
             let name = String(format: "拍摄 %02d", library.count + 1)
-            let id = try await addPhoto(data: data, name: name, typeHint: .jpeg)
+            let id = try await addPhoto(data: data, name: name, typeHint: typeHint)
             if let index = library.firstIndex(where: { $0.id == id }) {
                 library[index].recipe.filmStock = stock
                 if let paired = StockCatalog.pairedPaper(forFilm: stock,
                                                          in: engine?.resources ?? SpektraEngine.defaultResources()) {
                     library[index].recipe.printStock = paired
+                }
+                if let styleID {
+                    library[index].recipe.grade = Self.styleGrade(styleID)
                 }
                 library[index].isEdited = true
             }
@@ -410,6 +429,50 @@ final class ViewModel: ObservableObject {
             libraryBusy = nil
             libraryMessage = "拍摄的照片保存失败：\(error.localizedDescription)"
         }
+    }
+
+    /// A grade carrying just a style LUT (used for camera captures that hand
+    /// the look to the darkroom instead of baking it).
+    private static func styleGrade(_ styleID: String) -> GradeRecipe {
+        var g = GradeRecipe.identity
+        g.styleID = styleID
+        return g
+    }
+
+    /// Burst frames: filed on the wall straight away, no editor takeover.
+    func importBurstPhotos(_ items: [Data], filmStock stock: String, styleID: String?) async {
+        guard !items.isEmpty else { return }
+        guard engine != nil else {
+            libraryMessage = "引擎还在准备，请稍后再试"
+            return
+        }
+        libraryBusy = "正在保存连拍 0/\(items.count)"
+        var saved = 0
+        for (offset, data) in items.enumerated() {
+            libraryBusy = "正在保存连拍 \(offset + 1)/\(items.count)"
+            do {
+                let name = String(format: "连拍 %02d", library.count + 1)
+                let id = try await addPhoto(data: data, name: name, typeHint: .jpeg)
+                if let index = library.firstIndex(where: { $0.id == id }) {
+                    library[index].recipe.filmStock = stock
+                    if let paired = StockCatalog.pairedPaper(forFilm: stock,
+                                                             in: engine?.resources ?? SpektraEngine.defaultResources()) {
+                        library[index].recipe.printStock = paired
+                    }
+                    if let styleID {
+                        library[index].recipe.grade = Self.styleGrade(styleID)
+                    }
+                    library[index].isEdited = true
+                }
+                saved += 1
+            } catch {
+                // Skip a frame that failed to file.
+            }
+            await Task.yield()
+        }
+        saveLibraryManifest()
+        libraryBusy = nil
+        libraryMessage = "已保存 \(saved) 张连拍"
     }
 
     /// The viewfinder's film response, baked by the real engine.
@@ -511,9 +574,14 @@ final class ViewModel: ObservableObject {
         noEffectTexture = nil
         originalData = data
         originalTypeHint = typeHint
+        let grade = currentGrade
         let decoded = try ImageDecoder.decode(data: data,
                                               maxLongEdge: ImageDecoder.previewLongEdge,
-                                              typeHint: typeHint)
+                                              typeHint: typeHint,
+                                              rotationQuarterTurns: grade.quarterTurnsNormalized,
+                                              flipH: grade.flipH,
+                                              flipV: grade.flipV,
+                                              userCropAspect: grade.cropPreset.longShort)
         naturalAspect = CGFloat(decoded.width) / CGFloat(max(decoded.height, 1))
         let framed = filmBorderEnabled
             ? decoded.centerCropped(toTargetAspect: filmCropAspect)
@@ -534,7 +602,28 @@ final class ViewModel: ObservableObject {
                     dateBackEnabled: dateBackEnabled,
                     dateBackStyle: dateBackStyle.rawValue,
                     dateBackPlacement: dateBackPlacement.rawValue,
-                    dateBackCorner: dateBackCorner.rawValue)
+                    dateBackCorner: dateBackCorner.rawValue,
+                    grade: currentGrade)
+    }
+
+    /// The finishing grade as a canonical value (nil-valued when neutral).
+    var currentGrade: GradeRecipe {
+        let hslActive = hsl.filter { abs($0.value) > 0.0005 }
+        return GradeRecipe(styleID: styleID,
+                           kelvin: abs(kelvin - 6500) > 0.5 ? kelvin : nil,
+                           tint: abs(tintTone) > 0.5 ? tintTone : nil,
+                           quarterTurns: ((quarterTurns % 4) + 4) % 4,
+                           flipH: flipH,
+                           flipV: flipV,
+                           cropAspect: cropAspectPreset == .original ? nil : cropAspectPreset.rawValue,
+                           tiltShift: tiltShift,
+                           hsl: hslActive,
+                           curve: curve.contains(where: { abs($0) > 0.0005 }) ? curve : nil)
+    }
+
+    /// Apply the current finishing grade to a rendered image.
+    func grade(_ cgImage: CGImage) -> CGImage {
+        PostGrade.apply(cgImage: cgImage, grade: currentGrade)
     }
 
     /// Every path that opens a session uses the same complete delta. The
@@ -671,6 +760,17 @@ final class ViewModel: ObservableObject {
         dateBackStyle = DateBackStyle(rawValue: recipe.dateBackStyle) ?? .lcd
         dateBackPlacement = DateBackPlacement(rawValue: recipe.dateBackPlacement) ?? .frame
         dateBackCorner = DateBackCorner(rawValue: recipe.dateBackCorner) ?? .br
+        let grade = recipe.grade ?? GradeRecipe.identity
+        styleID = grade.styleID
+        kelvin = grade.kelvin ?? 6500
+        tintTone = grade.tint ?? 0
+        quarterTurns = grade.quarterTurnsNormalized
+        flipH = grade.flipH
+        flipV = grade.flipV
+        cropAspectPreset = grade.cropPreset
+        tiltShift = grade.tiltShift
+        hsl = grade.hsl
+        curve = (grade.curve?.count == ToneCurve.pointCount) ? (grade.curve ?? ToneCurve.neutral) : ToneCurve.neutral
     }
 
     /// Open a wall photo in the editor. The wall stays on screen with a small
@@ -817,8 +917,17 @@ final class ViewModel: ObservableObject {
     /// than a full live-tier one per photo.
     private func renderThumbnail(for photo: LibraryPhoto, recipe: PhotoRecipe) async throws -> UIImage {
         let data = try Data(contentsOf: originalURL(for: photo), options: [.mappedIfSafe])
+        let grade = recipe.grade ?? GradeRecipe.identity
         if recipe.filmStock == StockCatalog.noEffectID {
-            guard let cg = Self.originalCGImage(data: data, maxLongEdge: 1400) else {
+            let boxed: CGImageBox = await Task.detached(priority: .userInitiated) {
+                guard let cg = Self.originalCGImage(data: data, maxLongEdge: 1400) else {
+                    return CGImageBox(image: nil)
+                }
+                let geometry = PostGrade.geometry(cgImage: cg, grade: grade)
+                let graded = PostGrade.apply(cgImage: geometry, grade: grade)
+                return CGImageBox(image: graded)
+            }.value
+            guard let cg = boxed.image else {
                 throw EngineError.failed(status: -1, message: "解码结果为空")
             }
             return LibraryThumbnail.downscale(cg)
@@ -828,15 +937,22 @@ final class ViewModel: ObservableObject {
         let decoded = try await Task.detached(priority: .userInitiated) {
             try ImageDecoder.decode(data: data,
                                     maxLongEdge: 1400,
-                                    typeHint: hintID.flatMap(UTType.init))
+                                    typeHint: hintID.flatMap(UTType.init),
+                                    rotationQuarterTurns: grade.quarterTurnsNormalized,
+                                    flipH: grade.flipH,
+                                    flipV: grade.flipV,
+                                    userCropAspect: grade.cropPreset.longShort)
         }.value
+        // The catalogued aspect describes the untouched source; after a
+        // rotation or a user crop the decoded frame is the truth.
         let sourceAspect = CGFloat(photo.sourceAspect)
+        let decodedAspect = CGFloat(decoded.width) / CGFloat(max(decoded.height, 1))
         let gate = FilmGateCatalog.resolve(selection: recipe.overscanFormat,
-                                           imageAspect: sourceAspect)
+                                           imageAspect: decodedAspect)
         let orientation = FilmStripOrientation(rawValue: recipe.stripOrientation) ?? .automatic
         let framed = recipe.filmBorderEnabled
             ? decoded.centerCropped(toTargetAspect: orientation.targetAspect(for: gate,
-                                                                            sourceAspect: sourceAspect))
+                                                                            sourceAspect: decodedAspect))
             : decoded
         let thumbnailIsRAW = hintID.flatMap(UTType.init)?.conforms(to: .rawImage) ?? false
         var delta = recipe.engineDelta(filmName: filmName(for: recipe.filmStock),
@@ -859,7 +975,8 @@ final class ViewModel: ObservableObject {
             try engine.solve(target: "both")
             return try engine.renderBitmap(tier: "live", reprint: false)
         }
-        return LibraryThumbnail.downscale(bitmap.cgImage)
+        let graded = PostGrade.apply(cgImage: bitmap.cgImage, grade: grade)
+        return LibraryThumbnail.downscale(graded)
     }
 
     /// Load an already-decoded frame: open a session and render the first
@@ -998,6 +1115,113 @@ final class ViewModel: ObservableObject {
         scheduleEffectRender()
     }
 
+    // MARK: - finishing grade (style LUT / white balance / HSL / curve / crop / tilt-shift)
+
+    /// Pick one of the 22 TRED style LUTs (nil = none).
+    func setStyleID(_ id: String?) {
+        let value = (id?.isEmpty ?? true) ? nil : id
+        guard value != styleID else { return }
+        styleID = value
+        scheduleEffectRender()
+    }
+
+    func setWhiteBalance(kelvin: Double, tint: Double) {
+        let k = min(max(kelvin, 2500), 8500)
+        let t = min(max(tint, -100), 100)
+        guard abs(k - self.kelvin) > 0.01 || abs(t - tintTone) > 0.01 else { return }
+        self.kelvin = k
+        self.tintTone = t
+        scheduleEffectRender()
+    }
+
+    func resetWhiteBalance() {
+        setWhiteBalance(kelvin: 6500, tint: 0)
+    }
+
+    /// Rotate the frame 90° clockwise. The decoder re-runs, because the crop
+    /// and the film gate both depend on the frame's orientation.
+    func rotateClockwise() {
+        quarterTurns = (quarterTurns + 1) % 4
+        reloadPreviewForFilmEffect()
+    }
+
+    func toggleFlipH() {
+        flipH.toggle()
+        reloadPreviewForFilmEffect()
+    }
+
+    func toggleFlipV() {
+        flipV.toggle()
+        reloadPreviewForFilmEffect()
+    }
+
+    func setCropAspectPreset(_ preset: CropAspectPreset) {
+        guard cropAspectPreset != preset else { return }
+        cropAspectPreset = preset
+        reloadPreviewForFilmEffect()
+    }
+
+    func resetGeometry() {
+        guard quarterTurns != 0 || flipH || flipV || cropAspectPreset != .original else { return }
+        quarterTurns = 0
+        flipH = false
+        flipV = false
+        cropAspectPreset = .original
+        reloadPreviewForFilmEffect()
+    }
+
+    func setTiltShift(_ value: Double) {
+        let v = min(max(value, 0), 1)
+        guard abs(v - tiltShift) > 0.0005 else { return }
+        tiltShift = v
+        scheduleEffectRender()
+    }
+
+    func hslValue(_ band: HSLBand, channel: String) -> Double {
+        hsl[band.key(channel)] ?? 0
+    }
+
+    func setHSL(_ band: HSLBand, channel: String, value: Double) {
+        let key = band.key(channel)
+        let v = min(max(value, -1), 1)
+        if abs(v) < 0.0005 {
+            hsl.removeValue(forKey: key)
+        } else {
+            hsl[key] = v
+        }
+        scheduleEffectRender()
+    }
+
+    func setCurvePoint(_ index: Int, value: Double) {
+        guard curve.indices.contains(index) else { return }
+        var next = curve
+        next[index] = min(max(value, -0.5), 0.5)
+        curve = next
+        scheduleEffectRender()
+    }
+
+    func resetColorGrade() {
+        hsl = [:]
+        curve = ToneCurve.neutral
+        scheduleEffectRender()
+    }
+
+    /// Drop every finishing control: style, white balance, HSL/curve,
+    /// tilt-shift and the crop/rotate geometry.
+    func clearGrade() {
+        styleID = nil
+        kelvin = 6500
+        tintTone = 0
+        tiltShift = 0
+        hsl = [:]
+        curve = ToneCurve.neutral
+        quarterTurns = 0
+        flipH = false
+        flipV = false
+        cropAspectPreset = .original
+        reloadPreviewForFilmEffect()
+    }
+
     // MARK: - frame finish (rebate / white frame / EXIF plaque)
 
     func setFilmRebateStyle(_ style: FilmRebateStyle) {
@@ -1044,15 +1268,20 @@ final class ViewModel: ObservableObject {
                 self.state = .importing
                 self.statusText = self.filmBorderEnabled
                     ? "正在裁切到 \(self.gateDisplayName)…"
-                    : "正在恢复完整画面…"
+                    : "正在重新构图…"
                 do {
                     guard let data = self.originalData else { break }
                     let sourceGeneration = self.sourceGeneration
                     let hint = self.originalTypeHint
+                    let grade = self.currentGrade
                     let decoded = try await Task.detached(priority: .userInitiated) {
                         try ImageDecoder.decode(data: data,
                                                 maxLongEdge: ImageDecoder.previewLongEdge,
-                                                typeHint: hint)
+                                                typeHint: hint,
+                                                rotationQuarterTurns: grade.quarterTurnsNormalized,
+                                                flipH: grade.flipH,
+                                                flipV: grade.flipV,
+                                                userCropAspect: grade.cropPreset.longShort)
                     }.value
                     guard sourceGeneration == self.sourceGeneration else { continue }
                     self.naturalAspect = CGFloat(decoded.width) / CGFloat(max(decoded.height, 1))
@@ -1127,6 +1356,233 @@ final class ViewModel: ObservableObject {
         }
     }
 
+    // MARK: - batch export, contact sheet, recipe poster, recipe code
+
+    /// Render one library photo at full resolution with its stored recipe,
+    /// including the finishing grade.
+    private func renderFullPrint(photo: LibraryPhoto, recipe: PhotoRecipe) async throws -> CGImage {
+        let data = try Data(contentsOf: originalURL(for: photo), options: [.mappedIfSafe])
+        let hintID = photo.typeIdentifier
+        let hint = hintID.flatMap(UTType.init)
+        let g = recipe.grade ?? GradeRecipe.identity
+        if recipe.filmStock == StockCatalog.noEffectID {
+            let boxed: CGImageBox = await Task.detached(priority: .userInitiated) {
+                guard let cg = Self.originalCGImage(data: data, maxLongEdge: nil) else {
+                    return CGImageBox(image: nil)
+                }
+                let geometry = PostGrade.geometry(cgImage: cg, grade: g)
+                return CGImageBox(image: PostGrade.apply(cgImage: geometry, grade: g))
+            }.value
+            guard let image = boxed.image else {
+                throw EngineError.failed(status: -1, message: "解码结果为空")
+            }
+            return image
+        }
+        guard let engine else { throw EngineError.failed(status: -1, message: "引擎没有启动") }
+        let sourceAspect = CGFloat(photo.sourceAspect)
+        let gate = FilmGateCatalog.resolve(selection: recipe.overscanFormat, imageAspect: sourceAspect)
+        let orientation = FilmStripOrientation(rawValue: recipe.stripOrientation) ?? .automatic
+        let cropAspect = recipe.filmBorderEnabled
+            ? orientation.targetAspect(for: gate, sourceAspect: sourceAspect)
+            : nil
+        let decoded = try await Task.detached(priority: .userInitiated) {
+            try ImageDecoder.decode(data: data,
+                                    maxLongEdge: ImageDecoder.exportLongEdge,
+                                    typeHint: hint,
+                                    targetAspect: cropAspect,
+                                    rotationQuarterTurns: g.quarterTurnsNormalized,
+                                    flipH: g.flipH,
+                                    flipV: g.flipV,
+                                    userCropAspect: g.cropPreset.longShort)
+        }.value
+        let isRAW = hint?.conforms(to: .rawImage) ?? false
+        let delta = recipe.engineDelta(filmName: filmName(for: recipe.filmStock),
+                                       imageAspect: sourceAspect,
+                                       stamp: photo.createdAt,
+                                       shootingData: "1/125  F2.8  ISO 400  50mm",
+                                       isRAW: isRAW)
+        let bitmap = try await engine.perform {
+            try decoded.pixels.withUnsafeBufferPointer { buffer in
+                guard let base = buffer.baseAddress else {
+                    throw EngineError.failed(status: -1, message: "解码结果为空")
+                }
+                _ = try engine.open(pixels: EnginePixels(data: base,
+                                                         width: decoded.width,
+                                                         height: decoded.height),
+                                    params: delta)
+            }
+            try engine.solve(target: "both")
+            return try engine.renderBitmap(tier: "full", reprint: false)
+        }
+        return PostGrade.apply(cgImage: bitmap.cgImage, grade: g)
+    }
+
+    /// Export every selected photo at full size with its own recipe.
+    func batchExport(ids: Set<UUID>) async {
+        let targets = library.filter { ids.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        libraryBusy = "正在批量导出 0/\(targets.count)"
+        var done = 0
+        var failed = 0
+        for (offset, photo) in targets.enumerated() {
+            libraryBusy = "正在批量导出 \(offset + 1)/\(targets.count)"
+            do {
+                let cg = try await renderFullPrint(photo: photo, recipe: photo.recipe)
+                let name = filmName(for: photo.recipe.filmStock)
+                let paperName = photo.recipe.filmStock == StockCatalog.noEffectID
+                    ? "原始照片"
+                    : (papers.first { $0.id == photo.recipe.printStock }?.name ?? photo.recipe.printStock)
+                let shotDate = photo.createdAt
+                let url = try await Task.detached(priority: .userInitiated) {
+                    let framed = FilmRebateRenderer.compose(image: cg, style: .off,
+                                                            whiteBorder: false, exifPlaque: false,
+                                                            filmName: name, paperName: paperName,
+                                                            shootingData: "1/125  F2.8  ISO 400  50mm",
+                                                            date: shotDate)
+                    return try Self.writeJPEG(from: framed)
+                }.value
+                try await PhotoLibrary.saveJPEG(at: url)
+                done += 1
+            } catch {
+                failed += 1
+            }
+            await Task.yield()
+        }
+        libraryBusy = nil
+        libraryMessage = failed == 0
+            ? "已导出 \(done) 张到相册（原始尺寸）"
+            : "已导出 \(done) 张，\(failed) 张失败"
+    }
+
+    /// Re-roll the selected photos onto one film (and its paired paper).
+    func batchChangeFilm(ids: Set<UUID>, film: String) async {
+        let targets = library.filter { ids.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        guard film == StockCatalog.noEffectID || films.contains(where: { $0.id == film }) else { return }
+        libraryBusy = "正在批量换卷 0/\(targets.count)"
+        var failed = 0
+        for (offset, target) in targets.enumerated() {
+            libraryBusy = "正在换卷 \(offset + 1)/\(targets.count)"
+            guard let index = library.firstIndex(where: { $0.id == target.id }) else { continue }
+            library[index].recipe.filmStock = film
+            if let paired = StockCatalog.pairedPaper(forFilm: film,
+                                                     in: engine?.resources ?? SpektraEngine.defaultResources()) {
+                library[index].recipe.printStock = paired
+            }
+            library[index].isEdited = true
+            do {
+                let image = try await renderThumbnail(for: library[index], recipe: library[index].recipe)
+                library[index].thumbnail = image
+                try LibraryThumbnail.saveJPEG(image, to: thumbnailURL(for: target.id))
+            } catch {
+                failed += 1
+            }
+            await Task.yield()
+        }
+        saveLibraryManifest()
+        libraryBusy = nil
+        let name = film == StockCatalog.noEffectID ? StockCatalog.noEffectStock.name : filmName(for: film)
+        libraryMessage = failed == 0
+            ? "已把 \(targets.count) 张换成 \(name)"
+            : "已换卷 \(targets.count - failed) 张，\(failed) 张缩略图未更新"
+    }
+
+    /// Make a 35mm contact sheet from the selected photos and save it.
+    func makeContactSheet(ids: Set<UUID>) async {
+        let targets = library.filter { ids.contains($0.id) }
+            .sorted { $0.createdAt < $1.createdAt }
+        guard !targets.isEmpty else { return }
+        libraryBusy = "正在制作接触印样…"
+        let images = targets.map { $0.thumbnail }
+        let names = targets.map { photo -> String in
+            let styleTag = photo.recipe.grade?.styleID.flatMap { id in
+                StyleLUTLibrary.shared.styles.first { $0.id == id }?.shortTag
+            }
+            return styleTag ?? (photo.recipe.filmStock == StockCatalog.noEffectID
+                                ? "原片" : filmName(for: photo.recipe.filmStock))
+        }
+        let title = "ONE PHOTO — CONTACT PRINT"
+        let sheet = PrintStudio.contactSheet(photos: images, films: names, title: title)
+        do {
+            try await PhotoLibrary.saveImage(sheet)
+            libraryMessage = "接触印样已保存到相册（\(targets.count) 张）"
+        } catch {
+            libraryMessage = "接触印样保存失败：\(error.localizedDescription)"
+        }
+        libraryBusy = nil
+    }
+
+    /// Make the 4:5 recipe poster for one photo and save it.
+    func makeRecipePoster(for id: UUID) async {
+        guard let photo = library.first(where: { $0.id == id }) else { return }
+        libraryBusy = "正在生成配方海报…"
+        let recipe = photo.recipe
+        let styleName = recipe.grade?.styleID.flatMap { sid -> String? in
+            StyleLUTLibrary.shared.styles.first { $0.id == sid }?.name
+        }
+        var lines: [(String, String)] = []
+        lines.append(("胶片 FILM", recipe.filmStock == StockCatalog.noEffectID
+                      ? "无效果（原片）" : filmName(for: recipe.filmStock)))
+        lines.append(("相纸 PAPER", recipe.filmStock == StockCatalog.noEffectID
+                      ? "原始照片" : (papers.first { $0.id == recipe.printStock }?.name ?? recipe.printStock)))
+        for control in ParamCatalog.all {
+            let value = recipe.params[control.key] ?? control.defaultValue
+            lines.append((control.title, String(format: "%+.2f", value)))
+        }
+        if let styleName { lines.append(("特调 LUT", styleName)) }
+        let g = recipe.grade ?? GradeRecipe.identity
+        if g.hasWhiteBalance {
+            lines.append(("色温 / 色调", String(format: "%.0fK / %+.0f", g.kelvin ?? 6500, g.tint ?? 0)))
+        }
+        if g.hasTiltShift {
+            lines.append(("移轴虚化", String(format: "%.0f%%", g.tiltShift * 100)))
+        }
+        if g.hasGeometry {
+            lines.append(("构图", "\(g.quarterTurnsNormalized * 90)° · \(g.cropPreset.title)"))
+        }
+        let poster = PrintStudio.recipePoster(photo: photo.thumbnail,
+                                              filmName: recipe.filmStock == StockCatalog.noEffectID
+                                                  ? "原片直出" : filmName(for: recipe.filmStock),
+                                              paperName: recipe.filmStock == StockCatalog.noEffectID
+                                                  ? "原始照片" : (papers.first { $0.id == recipe.printStock }?.name ?? recipe.printStock),
+                                              styleName: styleName,
+                                              lines: lines,
+                                              date: photo.createdAt)
+        do {
+            try await PhotoLibrary.saveImage(poster)
+            libraryMessage = "配方海报已保存到相册"
+        } catch {
+            libraryMessage = "配方海报保存失败：\(error.localizedDescription)"
+        }
+        libraryBusy = nil
+    }
+
+    /// A short shareable code carrying the look currently on the canvas.
+    var recipeCode: String? {
+        guard let data = try? JSONEncoder().encode(currentRecipe) else { return nil }
+        return "onephoto-recipe:v1:" + data.base64EncodedString()
+    }
+
+    /// Adopt a recipe code from the clipboard as the wall's clipboard recipe.
+    @discardableResult
+    func importRecipeCode(_ raw: String?) -> Bool {
+        guard let raw, let range = raw.range(of: ":v1:") else {
+            libraryMessage = "剪贴板里没有配方口令"
+            return false
+        }
+        let b64 = String(raw[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = Data(base64Encoded: b64),
+              let recipe = try? JSONDecoder().decode(PhotoRecipe.self, from: data) else {
+            libraryMessage = "配方口令无法识别"
+            return false
+        }
+        clipboardRecipe = recipe
+        recipeSourcePhotoID = nil
+        saveClipboardRecipe(recipe)
+        libraryMessage = "已导入配方 · \(filmName(for: recipe.filmStock))，选中照片后点「粘贴配方」"
+        return true
+    }
+
     // MARK: - the render loop
 
     /// Ask for a render. It runs when the current one is done and the user
@@ -1175,29 +1631,33 @@ final class ViewModel: ObservableObject {
         do {
             let dirty = paramsDirty
             let changed = currentEngineDelta()
-            let result = try await engine.perform {
+            let grade = currentGrade
+            // Bitmap tier: the engine's rows come back as a CGImage so the
+            // finishing grade (style LUT, white balance, HSL, curve, tilt-shift)
+            // can run on top of the print, and the histogram can be counted
+            // from the finished frame.
+            let bitmap = try await engine.perform { () -> RenderedBitmap in
                 if dirty {
                     _ = try engine.setParams(changed)
                     // The exposure has to be recomputed when the
                     // compensation changed, or the print keeps the old EV.
                     try engine.solve(target: "both")
                 }
-
-                // `live` is the interactive tier: the engine renders at the
-                // live long edge (2048 px), which is what a phone screen can
-                // show.
-                return try engine.render(tier: "live", reprint: true)
+                return try engine.renderBitmap(tier: "live", reprint: true)
             }
             if dirty { paramsDirty = false }
-            renderer.setTexture(result.texture)
-            renderedTexture = result.texture
-            renderIdentity = result.progressID.isEmpty
-                ? UUID().uuidString
-                : result.progressID
-            lastRenderMs = result.elapsedMs
+            let graded = PostGrade.apply(cgImage: bitmap.cgImage, grade: grade)
+            guard let texture = Self.makeTexture(device: engine.device, cgImage: graded) else {
+                throw EngineError.failed(status: -1, message: "无法创建预览纹理")
+            }
+            renderer.setTexture(texture)
+            renderedTexture = texture
+            renderIdentity = UUID().uuidString
+            lastRenderMs = bitmap.elapsedMs
+            histogram = PostGrade.histogram(of: graded)
             state = .ready
             statusText = String(format: "渲染完成 · %.0f ms · %d×%d",
-                                result.elapsedMs, result.width, result.height)
+                                bitmap.elapsedMs, bitmap.width, bitmap.height)
         } catch {
             // The state stays `.failed`. It used to be forced back to `.ready`
             // right here, which is the worst possible outcome: no error shown,
@@ -1229,13 +1689,18 @@ final class ViewModel: ObservableObject {
             let data = originalData
             let hint = originalTypeHint
             let cropAspect = filmBorderEnabled ? filmCropAspect : nil
+            let exportGrade = currentGrade
             // Decoding a RAW container is CPU-heavy. Do it off the main actor
             // so the export sheet keeps moving and the UI never freezes.
             let full = try await Task.detached(priority: .userInitiated) {
                 try ImageDecoder.decode(data: data,
                                         maxLongEdge: ImageDecoder.exportLongEdge,
                                         typeHint: hint,
-                                        targetAspect: cropAspect)
+                                        targetAspect: cropAspect,
+                                        rotationQuarterTurns: exportGrade.quarterTurnsNormalized,
+                                        flipH: exportGrade.flipH,
+                                        flipV: exportGrade.flipV,
+                                        userCropAspect: exportGrade.cropPreset.longShort)
             }.value
 
             let exportDelta = currentOpenDelta()
@@ -1263,8 +1728,9 @@ final class ViewModel: ObservableObject {
             let cgImage = bitmap.cgImage
             let finish = frameFinishSnapshot()
             let jpegURL = try await Task.detached(priority: .userInitiated) {
+                let graded = PostGrade.apply(cgImage: cgImage, grade: exportGrade)
                 let framed = FilmRebateRenderer.compose(
-                    image: cgImage, style: finish.style,
+                    image: graded, style: finish.style,
                     whiteBorder: finish.white, exifPlaque: finish.plaque,
                     filmName: finish.film, paperName: finish.paper,
                     shootingData: finish.data, date: finish.date)
@@ -1292,11 +1758,25 @@ final class ViewModel: ObservableObject {
 
     /// Draw the photograph itself on the canvas, skipping the film engine.
     private func renderNoEffect(device: MTLDevice, renderer: CanvasRenderer) {
-        if noEffectTexture == nil, let data = originalData {
-            noEffectTexture = Self.makeOriginalTexture(device: device, data: data,
-                                                       maxLongEdge: ImageDecoder.previewLongEdge)
+        let grade = currentGrade
+        var texture: MTLTexture?
+        if !grade.isIdentity {
+            if let data = originalData,
+               let cg = Self.originalCGImage(data: data, maxLongEdge: ImageDecoder.previewLongEdge) {
+                let geometry = PostGrade.geometry(cgImage: cg, grade: grade)
+                let graded = PostGrade.apply(cgImage: geometry, grade: grade)
+                texture = Self.makeTexture(device: device, cgImage: graded)
+                histogram = PostGrade.histogram(of: graded)
+            }
+        } else {
+            if noEffectTexture == nil, let data = originalData {
+                noEffectTexture = Self.makeOriginalTexture(device: device, data: data,
+                                                           maxLongEdge: ImageDecoder.previewLongEdge)
+            }
+            texture = noEffectTexture
+            histogram = .empty
         }
-        guard let texture = noEffectTexture else {
+        guard let texture else {
             state = .failed("无法读取原始照片")
             statusText = "无法读取原始照片"
             return
@@ -1323,9 +1803,12 @@ final class ViewModel: ObservableObject {
             }.value
             guard let cgImage = boxed.image else { throw ExportError.encodingFailed }
             let finish = frameFinishSnapshot()
+            let exportGrade = currentGrade
             let jpegURL = try await Task.detached(priority: .userInitiated) {
+                let geometry = PostGrade.geometry(cgImage: cgImage, grade: exportGrade)
+                let graded = PostGrade.apply(cgImage: geometry, grade: exportGrade)
                 let framed = FilmRebateRenderer.compose(
-                    image: cgImage, style: finish.style,
+                    image: graded, style: finish.style,
                     whiteBorder: finish.white, exifPlaque: finish.plaque,
                     filmName: finish.film, paperName: finish.paper,
                     shootingData: finish.data, date: finish.date)
@@ -1366,6 +1849,11 @@ final class ViewModel: ObservableObject {
     private nonisolated static func makeOriginalTexture(device: MTLDevice, data: Data,
                                                         maxLongEdge: Int) -> MTLTexture? {
         guard let cg = originalCGImage(data: data, maxLongEdge: maxLongEdge) else { return nil }
+        return makeTexture(device: device, cgImage: cg)
+    }
+
+    /// Upload any CGImage as a BGRA8 texture the canvas can draw.
+    private nonisolated static func makeTexture(device: MTLDevice, cgImage cg: CGImage) -> MTLTexture? {
         let width = cg.width
         let height = cg.height
         guard width > 0, height > 0 else { return nil }

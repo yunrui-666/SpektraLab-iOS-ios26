@@ -8,6 +8,7 @@
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
+import UIKit
 
 struct ContentView: View {
     @EnvironmentObject private var model: ViewModel
@@ -706,6 +707,46 @@ struct PhotoLibraryView: View {
                 .buttonStyle(.plain)
                 .disabled(selected.isEmpty || model.clipboardRecipe == nil)
 
+                Menu {
+                    Button {
+                        batchExportSelected()
+                    } label: {
+                        Label("批量导出所选（\(selected.count) 张）", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        batchRecolourSelected()
+                    } label: {
+                        Label("批量换为 \(model.filmStock == StockCatalog.noEffectID ? "原片" : model.filmName(for: model.filmStock))",
+                              systemImage: "film")
+                    }
+                    Divider()
+                    Button {
+                        contactSheetSelected()
+                    } label: {
+                        Label("制作 35mm 接触印样", systemImage: "square.grid.3x3")
+                    }
+                    Button {
+                        posterSelected()
+                    } label: {
+                        Label("生成 4:5 配方海报", systemImage: "photo.artframe")
+                    }
+                    .disabled(selected.count != 1)
+                    Divider()
+                    Button {
+                        _ = model.importRecipeCode(UIPasteboard.general.string)
+                    } label: {
+                        Label("从剪贴板导入配方口令", systemImage: "doc.on.clipboard")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(width: 46, height: 46)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                        .foregroundStyle(Color.labCream.opacity(selected.isEmpty ? 0.35 : 0.85))
+                }
+                .buttonStyle(.plain)
+                .disabled(selected.isEmpty)
+
                 Button {
                     deleteIDs = selected
                     showingDelete = true
@@ -745,6 +786,32 @@ struct PhotoLibraryView: View {
             selected.removeAll()
             selecting = false
         }
+    }
+
+    // MARK: - batch operations
+
+    private func batchExportSelected() {
+        let ids = selected.intersection(selectablePhotoIDs)
+        guard !ids.isEmpty else { return }
+        Task { @MainActor in await model.batchExport(ids: ids) }
+    }
+
+    private func batchRecolourSelected() {
+        let ids = selected.intersection(selectablePhotoIDs)
+        guard !ids.isEmpty else { return }
+        let film = model.filmStock
+        Task { @MainActor in await model.batchChangeFilm(ids: ids, film: film) }
+    }
+
+    private func contactSheetSelected() {
+        let ids = selected.intersection(selectablePhotoIDs)
+        guard !ids.isEmpty else { return }
+        Task { @MainActor in await model.makeContactSheet(ids: ids) }
+    }
+
+    private func posterSelected() {
+        guard selected.count == 1, let id = selected.first else { return }
+        Task { @MainActor in await model.makeRecipePoster(for: id) }
     }
 
     // MARK: - empty, busy, toast

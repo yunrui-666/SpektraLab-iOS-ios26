@@ -149,6 +149,12 @@ final class StyleLUTLibrary: @unchecked Sendable {
         return (out, cube.size)
     }
 
+    /// Float32 RGBA data for `CIColorCube`. Public so the darkroom's grader can
+    /// apply the same 22 looks after the engine has developed the print.
+    func colorCubeData(for id: String) -> (data: Data, size: Int)? {
+        rgbaCubeData(for: id)
+    }
+
     /// Float32 RGBA data for `CIColorCube`.
     private func rgbaCubeData(for id: String) -> (data: Data, size: Int)? {
         lock.lock()

@@ -2,8 +2,9 @@
 //
 //  Draws the camera's frame through the selected film's 3D LUT: one
 //  full-screen triangle, aspect-fill sampling, optional 90° rotation for the
-//  sensor's native landscape buffers, optional front-camera mirror, and an
-//  optional split-compare boundary (original on the left, film on the right).
+//  sensor's native landscape buffers, optional front-camera mirror, an
+//  optional split-compare boundary (original on the left, film on the right)
+//  and an optional tilt-shift band blur.
 //  Compiled by Xcode into the app's default metallib (same lane as
 //  Canvas.metal, separate from the engine's safe-math kernels).
 
@@ -11,7 +12,7 @@
 using namespace metal;
 
 /// Uniforms shared with `FilmViewfinderRenderer`. Both sides keep this layout
-/// byte for byte (32 bytes).
+/// byte for byte (64 bytes with tail padding).
 struct FilmViewfinderUniforms {
     float2 uvScale;
     /// x: 1 when the delivered frame is the sensor's landscape buffer and
@@ -25,6 +26,9 @@ struct FilmViewfinderUniforms {
     float splitX;
     /// White balance gains (1,1,1 = the camera's neutral 6500 K).
     float3 wbGains;
+    /// Tilt-shift strength (0 = off).
+    float tilt;
+    float pad;
 };
 
 struct FilmViewfinderVertexOut {
@@ -43,19 +47,14 @@ vertex FilmViewfinderVertexOut filmViewfinderVertex(uint vertexID [[vertex_id]])
     return out;
 }
 
-fragment float4 filmViewfinderFragment(FilmViewfinderVertexOut in [[stage_in]],
-                                       texture2d<float> camera [[texture(0)]],
-                                       texture3d<float> lut [[texture(1)]],
-                                       sampler camSampler [[sampler(0)]],
-                                       sampler lutSampler [[sampler(1)]],
-                                       constant FilmViewfinderUniforms& u [[buffer(0)]]) {
-    // Everything below happens in upright display space (s right, t down):
-    // aspect-fill crop first, then mirror, then map onto the sensor buffer.
-    float2 st = clamp(in.uv, 0.0, 1.0);
+/// Sample the camera at a display-space position (s right, t down).
+static float4 filmSampleDisplay(texture2d<float> camera,
+                                sampler camSampler,
+                                float2 display,
+                                constant FilmViewfinderUniforms& u) {
+    float2 st = clamp(display, 0.0, 1.0);
     st = 0.5 + (st - 0.5) * u.uvScale;
     st = clamp(st, 0.0, 1.0);
-    // Display-space x of this pixel (before mirroring the sample coordinate).
-    float screenX = st.x;
     if (u.mirror > 0.5) {
         st.x = 1.0 - st.x;
     }
@@ -64,7 +63,39 @@ fragment float4 filmViewfinderFragment(FilmViewfinderVertexOut in [[stage_in]],
         // Landscape sensor buffer -> portrait: rotate 90° clockwise.
         uv = float2(st.y, 1.0 - st.x);
     }
-    float4 color = camera.sample(camSampler, uv);
+    return camera.sample(camSampler, uv);
+}
+
+fragment float4 filmViewfinderFragment(FilmViewfinderVertexOut in [[stage_in]],
+                                       texture2d<float> camera [[texture(0)]],
+                                       texture3d<float> lut [[texture(1)]],
+                                       sampler camSampler [[sampler(0)]],
+                                       sampler lutSampler [[sampler(1)]],
+                                       constant FilmViewfinderUniforms& u [[buffer(0)]]) {
+    float2 display = clamp(in.uv, 0.0, 1.0);
+    float screenX = clamp(0.5 + (display.x - 0.5) * u.uvScale.x, 0.0, 1.0);
+
+    float4 color;
+    if (u.tilt > 0.001) {
+        // Horizontal band tilt-shift: sharp through the middle, blurred by
+        // a ring of taps whose radius grows toward the top and bottom.
+        float d = abs(display.y - 0.5);
+        float f = smoothstep(0.20, 0.42, d) * u.tilt;
+        float r = 0.016 * f;
+        const float2 offs[8] = {
+            float2(1.0, 0.0), float2(0.7071, 0.7071), float2(0.0, 1.0), float2(-0.7071, 0.7071),
+            float2(-1.0, 0.0), float2(-0.7071, -0.7071), float2(0.0, -1.0), float2(0.7071, -0.7071)
+        };
+        float4 sum = float4(0.0);
+        for (int i = 0; i < 8; i++) {
+            sum += filmSampleDisplay(camera, camSampler, display + offs[i] * r, u);
+        }
+        float4 centre = filmSampleDisplay(camera, camSampler, display, u);
+        color = mix(centre, sum / 8.0, clamp(f, 0.0, 1.0));
+    } else {
+        color = filmSampleDisplay(camera, camSampler, display, u);
+    }
+
     // White balance first (the colour temperature / tint dials), then the
     // film look on top of the balanced frame.
     float3 rgb = color.rgb * u.wbGains;

@@ -61,13 +61,26 @@ struct FilmCameraScreen: View {
         .onChange(of: camera.shot) { _, shot in
             guard let shot else { return }
             camera.shot = nil
-            // A custom LUT style is already baked into the frame: hand it to
-            // the wall as shot (no effect) so the darkroom does not grade it
-            // through a film stock a second time.
-            let film = camera.selectedStyleID == nil ? selectedFilm : StockCatalog.noEffectID
+            // A custom LUT style is handed to the darkroom as a recipe (not
+            // baked into the pixels), and the film stock is bypassed so the
+            // viewfinder and the print agree: original + style LUT.
+            let film = shot.styleID == nil ? selectedFilm : StockCatalog.noEffectID
             closeCamera()
             Task { @MainActor in
-                await model.importCapturedPhoto(data: shot.data, filmStock: film)
+                await model.importCapturedPhoto(data: shot.data,
+                                                filmStock: film,
+                                                styleID: shot.styleID,
+                                                typeHint: shot.typeHint)
+            }
+        }
+        .onChange(of: camera.burstShots) { _, shots in
+            guard let shots, !shots.isEmpty else { return }
+            camera.burstShots = nil
+            // Burst frames were baked with the look; file them as they are.
+            let stock = camera.selectedStyleID == nil ? selectedFilm : StockCatalog.noEffectID
+            closeCamera()
+            Task { @MainActor in
+                await model.importBurstPhotos(shots.map(\.data), filmStock: stock, styleID: nil)
             }
         }
         .onChange(of: camera.splitCompare) { _, on in
@@ -552,6 +565,10 @@ struct FilmCameraScreen: View {
                          active: showWhiteBalance || camera.kelvin != 6500 || camera.tintTone != 0) {
                     withAnimation(.easeOut(duration: 0.18)) { showWhiteBalance.toggle() }
                 }
+                toolPill(title: camera.tiltShift < 0.01 ? "移轴" : "移轴·\(Int((camera.tiltShift * 100).rounded()))%",
+                         active: camera.tiltShift > 0.01) {
+                    camera.cycleTiltShift()
+                }
                 toolPill(title: "预览", active: camera.previewLUTEnabled) {
                     camera.togglePreviewLUT()
                 }
@@ -560,6 +577,9 @@ struct FilmCameraScreen: View {
                 }
                 toolPill(title: camera.rawEnabled ? "RAW 开" : "RAW", active: camera.rawEnabled) {
                     camera.toggleRAW()
+                }
+                toolPill(title: camera.burstEnabled ? "连拍·开" : "连拍", active: camera.burstEnabled) {
+                    camera.toggleBurst()
                 }
                 toolPill(title: "快门·\(camera.shutterSound.title)",
                          active: camera.shutterSound != .leicaM) {

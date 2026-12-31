@@ -28,6 +28,8 @@ struct FilmViewfinderUniforms {
     var splitX: Float = -1
     /// White balance gains applied to the frame before the film look.
     var wbGains = SIMD3<Float>(1, 1, 1)
+    /// Tilt-shift band blur strength (0 = off).
+    var tilt: Float = 0
 }
 
 final class FilmViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
@@ -55,6 +57,8 @@ final class FilmViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendab
     private var splitFraction: Float = 0.5
     /// White balance gains (colour temperature / tint dials).
     private var wbGains = SIMD3<Float>(1, 1, 1)
+    /// Tilt-shift blur strength (0 = off).
+    private var tilt: Float = 0
     /// Width/height of the most recent frame in its upright (display)
     /// orientation, so a portrait buffer and a rotated landscape buffer both
     /// report the same thing.
@@ -257,6 +261,13 @@ final class FilmViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendab
         lock.unlock()
     }
 
+    /// Tilt-shift band blur strength, 0...1 (0 turns it off).
+    func setTiltShift(_ value: Float) {
+        lock.lock()
+        tilt = min(max(value, 0), 1)
+        lock.unlock()
+    }
+
     // MARK: - MTKViewDelegate
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -279,6 +290,7 @@ final class FilmViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendab
         let rotate90 = self.rotate90
         let splitX: Float = splitEnabled ? splitFraction : -1
         let gains = wbGains
+        let tiltValue = tilt
         lock.unlock()
 
         if let frame, let activeLUT {
@@ -305,6 +317,7 @@ final class FilmViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendab
             uniforms.lutSize = lutSize
             uniforms.splitX = splitX
             uniforms.wbGains = gains
+            uniforms.tilt = tiltValue
 
             encoder.setRenderPipelineState(pipeline)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FilmViewfinderUniforms>.stride, index: 0)
