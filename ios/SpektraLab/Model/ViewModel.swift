@@ -400,7 +400,8 @@ final class ViewModel: ObservableObject {
     /// render is the only development pass for the shot.
     func importCapturedPhoto(data: Data, filmStock stock: String,
                              styleID: String? = nil,
-                             typeHint: UTType? = .jpeg) async {
+                             typeHint: UTType? = .jpeg,
+                             openEditor: Bool = true) async {
         guard libraryBusy == nil else { return }
         guard engine != nil else {
             libraryMessage = "引擎还在准备，请稍后再试"
@@ -424,7 +425,13 @@ final class ViewModel: ObservableObject {
             }
             saveLibraryManifest()
             libraryBusy = nil
-            await openLibraryPhoto(id)
+            if openEditor {
+                await openLibraryPhoto(id)
+            } else if let recipe = library.first(where: { $0.id == id })?.recipe {
+                // The camera stays on the viewfinder, so the wall thumbnail
+                // still needs the film look rendered into it.
+                await refreshThumbnail(for: id, recipe: recipe)
+            }
         } catch {
             libraryBusy = nil
             libraryMessage = "拍摄的照片保存失败：\(error.localizedDescription)"

@@ -27,10 +27,20 @@ struct FilmCameraScreen: View {
     @State private var showingStyleSheet = false
     @State private var showExposureSlider = false
     @State private var exposureHideTask: Task<Void, Never>?
+    @State private var pendingCaptures: [PendingCapture] = []
+    @State private var captureDrainTask: Task<Void, Never>?
 
     private struct FocusReticle: Equatable {
         let id: UUID
         let point: CGPoint
+    }
+
+    /// A shot waiting to be filed on the wall. The camera no longer jumps to
+    /// the wall after a capture, so frames are filed in the background in
+    /// order while the shutter stays ready.
+    private enum PendingCapture {
+        case still(FilmShot, film: String)
+        case burst([Data], film: String)
     }
 
     var body: some View {
@@ -67,25 +77,20 @@ struct FilmCameraScreen: View {
             camera.shot = nil
             // A custom LUT style is handed to the darkroom as a recipe (not
             // baked into the pixels), and the film stock is bypassed so the
-            // viewfinder and the print agree: original + style LUT.
+            // viewfinder and the print agree: original + style LUT. The
+            // capture stays on the camera — the frame is filed on the wall
+            // in the background, so the next shot can follow straight away.
             let film = shot.styleID == nil ? selectedFilm : StockCatalog.noEffectID
-            closeCamera()
-            Task { @MainActor in
-                await model.importCapturedPhoto(data: shot.data,
-                                                filmStock: film,
-                                                styleID: shot.styleID,
-                                                typeHint: shot.typeHint)
-            }
+            pendingCaptures.append(.still(shot, film: film))
+            drainCaptures()
         }
         .onChange(of: camera.burstShots) { _, shots in
             guard let shots, !shots.isEmpty else { return }
             camera.burstShots = nil
             // Burst frames were baked with the look; file them as they are.
             let stock = camera.selectedStyleID == nil ? selectedFilm : StockCatalog.noEffectID
-            closeCamera()
-            Task { @MainActor in
-                await model.importBurstPhotos(shots.map(\.data), filmStock: stock, styleID: nil)
-            }
+            pendingCaptures.append(.burst(shots.map(\.data), film: stock))
+            drainCaptures()
         }
         .onChange(of: camera.splitCompare) { _, on in
             if on { camera.setSplitFraction(splitFraction) }
@@ -309,6 +314,32 @@ struct FilmCameraScreen: View {
             onClose()
         } else {
             dismiss()
+        }
+    }
+
+    /// File queued captures one at a time, waiting out any library work in
+    /// progress (a previous save, a batch action) so nothing is dropped.
+    private func drainCaptures() {
+        guard captureDrainTask == nil, !pendingCaptures.isEmpty else { return }
+        captureDrainTask = Task { @MainActor in
+            while !pendingCaptures.isEmpty {
+                let job = pendingCaptures.removeFirst()
+                while model.libraryBusy != nil {
+                    try? await Task.sleep(for: .milliseconds(60))
+                }
+                switch job {
+                case .still(let shot, let film):
+                    await model.importCapturedPhoto(data: shot.data,
+                                                    filmStock: film,
+                                                    styleID: shot.styleID,
+                                                    typeHint: shot.typeHint,
+                                                    openEditor: false)
+                case .burst(let frames, let film):
+                    await model.importBurstPhotos(frames, filmStock: film, styleID: nil)
+                }
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+            captureDrainTask = nil
         }
     }
 
@@ -579,28 +610,42 @@ struct FilmCameraScreen: View {
     }
 
     private var videoInfoBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "4k.tv")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.labRed)
-            Text(camera.isRecording ? "正在录制 4K · \(camera.recordingTimeLabel)"
-                                    : "4K 60fps 视频 · HEVC")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.labCream)
-            Spacer(minLength: 0)
-            Button {
-                camera.cycleShutterSound()
-            } label: {
-                Text("快门·\(camera.shutterSound.title)")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.labCream.opacity(0.9))
-                    .padding(.horizontal, 10)
-                    .frame(height: 26)
-                    .background(Color.white.opacity(0.12), in: Capsule())
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(VideoResolution.allCases) { resolution in
+                    videoChip(title: resolution.title, active: camera.videoResolution == resolution) {
+                        camera.setVideoResolution(resolution)
+                    }
+                }
+                Rectangle()
+                    .fill(Color.white.opacity(0.2))
+                    .frame(width: 1, height: 16)
+                    .padding(.horizontal, 2)
+                ForEach(VideoFrameRate.allCases) { rate in
+                    videoChip(title: rate.title, active: camera.videoFrameRate == rate) {
+                        camera.setVideoFrameRate(rate)
+                    }
+                }
+                Rectangle()
+                    .fill(Color.white.opacity(0.2))
+                    .frame(width: 1, height: 16)
+                    .padding(.horizontal, 2)
+                Button {
+                    camera.cycleShutterSound()
+                } label: {
+                    Text("快门·\(camera.shutterSound.title)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.labCream.opacity(0.9))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 10)
         }
-        .padding(.horizontal, 12)
         .frame(height: 40)
         .background(Color.black.opacity(0.46),
                     in: RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -608,6 +653,24 @@ struct FilmCameraScreen: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.15), lineWidth: 1)
         }
+        .disabled(camera.isRecording)
+    }
+
+    private func videoChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundStyle(active ? Color.labInk : Color.labCream.opacity(0.9))
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(active ? Color.labCream : Color.white.opacity(0.12), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
     private var recordingBadge: some View {

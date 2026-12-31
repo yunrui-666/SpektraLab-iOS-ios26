@@ -108,6 +108,56 @@ enum CameraCaptureMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Video resolutions offered in video mode.
+enum VideoResolution: String, CaseIterable, Identifiable, Sendable {
+    case uhd4K, fullHD, hd720
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .uhd4K: return "4K"
+        case .fullHD: return "1080p"
+        case .hd720: return "720p"
+        }
+    }
+
+    var width: Int32 {
+        switch self {
+        case .uhd4K: return 3840
+        case .fullHD: return 1920
+        case .hd720: return 1280
+        }
+    }
+
+    var height: Int32 {
+        switch self {
+        case .uhd4K: return 2160
+        case .fullHD: return 1080
+        case .hd720: return 720
+        }
+    }
+
+    var preset: AVCaptureSession.Preset {
+        switch self {
+        case .uhd4K: return .hd4K3840x2160
+        case .fullHD: return .hd1920x1080
+        case .hd720: return .hd1280x720
+        }
+    }
+}
+
+/// Frame rates offered in video mode.
+enum VideoFrameRate: Int, CaseIterable, Identifiable, Sendable {
+    case fps24 = 24, fps30 = 30, fps60 = 60
+
+    var id: Int { rawValue }
+
+    var title: String { "\(rawValue)fps" }
+
+    var value: Double { Double(rawValue) }
+}
+
 /// Session runner kept in a Sendable box so start/stop can hop off the
 /// main actor without tripping Swift 6's sendability checks.
 private final class FilmCameraSessionBox: @unchecked Sendable {
@@ -184,6 +234,9 @@ final class FilmCameraController: NSObject, ObservableObject {
     @Published private(set) var rawEnabled = false
     @Published private(set) var isRecording = false
     @Published private(set) var recordingSeconds = 0
+    /// Video recording format: resolution and frame rate.
+    @Published private(set) var videoResolution: VideoResolution = .uhd4K
+    @Published private(set) var videoFrameRate: VideoFrameRate = .fps60
     /// The custom LUT style overriding the film preview, when set.
     @Published private(set) var selectedStyleID: String?
     /// Tilt-shift blur strength (0 = off, 0...1).
@@ -585,8 +638,18 @@ final class FilmCameraController: NSObject, ObservableObject {
 
     func setCaptureMode(_ mode: CameraCaptureMode) {
         guard mode != captureMode, !isCapturing, !isRecording, countdown == 0 else { return }
-        if mode == .live && !photoOutput.isLivePhotoCaptureSupported {
-            flashNotice("这台设备不支持实况照片")
+        if mode == .live {
+            // While the 4K video session (movie output attached) is up,
+            // AVFoundation reports `isLivePhotoCaptureSupported == false`, so
+            // the capability has to be probed with the video session torn
+            // down — otherwise 视频 → 实况 was silently refused.
+            if captureMode == .video { disableVideoSession() }
+            if !photoOutput.isLivePhotoCaptureSupported {
+                flashNotice("这台设备不支持实况照片")
+                if captureMode == .video { enableVideoSession() }
+                return
+            }
+            captureMode = .live
             return
         }
         captureMode = mode
@@ -595,6 +658,30 @@ final class FilmCameraController: NSObject, ObservableObject {
         } else {
             disableVideoSession()
         }
+    }
+
+    /// Pick the video resolution (4K / 1080p / 720p) in video mode.
+    func setVideoResolution(_ resolution: VideoResolution) {
+        guard captureMode == .video, !isRecording, !isCapturing else { return }
+        guard resolution != videoResolution else { return }
+        guard applyVideoFormat(resolution: resolution, frameRate: videoFrameRate) else {
+            flashNotice("当前镜头不支持 \(resolution.title) \(videoFrameRate.title)")
+            return
+        }
+        videoResolution = resolution
+        flashNotice("视频规格 \(videoResolution.title) \(videoFrameRate.title)")
+    }
+
+    /// Pick the frame rate (24 / 30 / 60 fps) in video mode.
+    func setVideoFrameRate(_ frameRate: VideoFrameRate) {
+        guard captureMode == .video, !isRecording, !isCapturing else { return }
+        guard frameRate != videoFrameRate else { return }
+        guard applyVideoFormat(resolution: videoResolution, frameRate: frameRate) else {
+            flashNotice("当前镜头不支持 \(videoResolution.title) \(frameRate.title)")
+            return
+        }
+        videoFrameRate = frameRate
+        flashNotice("视频规格 \(videoResolution.title) \(videoFrameRate.title)")
     }
 
     func toggleRAW() {
@@ -611,11 +698,6 @@ final class FilmCameraController: NSObject, ObservableObject {
         if photoOutput.isLivePhotoCaptureSupported {
             photoOutput.isLivePhotoCaptureEnabled = false
         }
-        if session.canSetSessionPreset(.hd4K3840x2160) {
-            session.sessionPreset = .hd4K3840x2160
-        } else if session.canSetSessionPreset(.high) {
-            session.sessionPreset = .high
-        }
         if !movieAttached, session.canAddOutput(movieOutput) {
             session.addOutput(movieOutput)
             movieAttached = true
@@ -630,7 +712,7 @@ final class FilmCameraController: NSObject, ObservableObject {
             audioAttached = true
         }
         session.commitConfiguration()
-        configureHighFrameRate()
+        configureVideoFormatBestEffort()
         applyConnectionOrientation()
         applyMovieOrientation()
     }
@@ -648,10 +730,16 @@ final class FilmCameraController: NSObject, ObservableObject {
             audioAttached = false
         }
         if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
-        if photoOutput.isLivePhotoCaptureSupported {
-            photoOutput.isLivePhotoCaptureEnabled = true
-        }
         session.commitConfiguration()
+        // Live Photo capture only reports supported again once the movie
+        // output is gone and the .photo preset is back — enable it in a
+        // second pass so the feature really is live when the switcher checks.
+        if photoOutput.isLivePhotoCaptureSupported, !photoOutput.isLivePhotoCaptureEnabled {
+            session.beginConfiguration()
+            photoOutput.isLivePhotoCaptureEnabled = true
+            session.commitConfiguration()
+        }
+        livePhotoSupported = photoOutput.isLivePhotoCaptureSupported
         if let device {
             try? device.lockForConfiguration()
             device.activeVideoMinFrameDuration = .invalid
@@ -661,24 +749,64 @@ final class FilmCameraController: NSObject, ObservableObject {
         applyConnectionOrientation()
     }
 
-    private func configureHighFrameRate() {
-        guard let device else { return }
+    /// Configure the device and session for one exact video format. Returns
+    /// false (leaving the session untouched) when the current lens cannot
+    /// shoot that resolution at that frame rate.
+    private func applyVideoFormat(resolution: VideoResolution, frameRate: VideoFrameRate) -> Bool {
+        guard let device else { return false }
+        guard session.canSetSessionPreset(resolution.preset) else { return false }
+        let dims = (width: resolution.width, height: resolution.height)
+        let fps = frameRate.value
+        let candidates = device.formats.filter { format in
+            let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return d.width == dims.width && d.height == dims.height
+        }
+        guard !candidates.isEmpty else { return false }
+        let format = candidates.first(where: { candidate in
+            candidate.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= fps && $0.maxFrameRate >= fps }
+        }) ?? candidates.first(where: { candidate in
+            candidate.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= fps }
+        })
+        guard let format else { return false }
+
+        session.beginConfiguration()
+        session.sessionPreset = resolution.preset
+        session.commitConfiguration()
+
         do {
             try device.lockForConfiguration()
         } catch {
-            return
+            return false
         }
-        defer { device.unlockForConfiguration() }
-        if let format = device.formats.first(where: { candidate in
-            let dims = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription)
-            let supports60 = candidate.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 60 }
-            return dims.width >= 3840 && dims.height >= 2160 && supports60
-        }) {
-            device.activeFormat = format
-            let duration = CMTime(value: 1, timescale: 60)
-            device.activeVideoMinFrameDuration = duration
-            device.activeVideoMaxFrameDuration = duration
+        device.activeFormat = format
+        let duration = CMTime(value: 1, timescale: CMTimeScale(frameRate.rawValue))
+        device.activeVideoMinFrameDuration = duration
+        device.activeVideoMaxFrameDuration = duration
+        device.unlockForConfiguration()
+        return true
+    }
+
+    /// Apply the selected video format, or — when the active lens does not
+    /// offer it (front camera after a flip, etc.) — the closest supported one
+    /// and update the published selection to match.
+    private func configureVideoFormatBestEffort() {
+        let resolutions: [VideoResolution] = [videoResolution, .uhd4K, .fullHD, .hd720]
+        let rates: [VideoFrameRate] = [videoFrameRate, .fps60, .fps30, .fps24]
+        var tried = Set<String>()
+        for resolution in resolutions {
+            for rate in rates {
+                let key = "\(resolution.rawValue)-\(rate.rawValue)"
+                if !tried.insert(key).inserted { continue }
+                if applyVideoFormat(resolution: resolution, frameRate: rate) {
+                    videoResolution = resolution
+                    videoFrameRate = rate
+                    return
+                }
+            }
         }
+        session.beginConfiguration()
+        if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
+        session.commitConfiguration()
     }
 
     private func applyMovieOrientation() {
@@ -879,11 +1007,6 @@ final class FilmCameraController: NSObject, ObservableObject {
             // Live Photo capture and the movie file output do not coexist.
             photoOutput.isLivePhotoCaptureEnabled = false
         }
-        if session.canSetSessionPreset(.hd4K3840x2160) {
-            session.sessionPreset = .hd4K3840x2160
-        } else if session.canSetSessionPreset(.high) {
-            session.sessionPreset = .high
-        }
         // configure() removed every input, audio included.
         audioInput = nil
         audioAttached = false
@@ -896,7 +1019,7 @@ final class FilmCameraController: NSObject, ObservableObject {
             audioAttached = true
         }
         session.commitConfiguration()
-        configureHighFrameRate()
+        configureVideoFormatBestEffort()
         applyConnectionOrientation()
         applyMovieOrientation()
     }
@@ -1184,6 +1307,11 @@ final class FilmCameraController: NSObject, ObservableObject {
         livePhotoData = nil
         liveMovieURL = nil
         isCapturing = false
+        // Snapshot the look now; the bake runs concurrently with the movie
+        // grade below, both off the main actor.
+        let look = currentMovieLook()
+        let bake = currentStillBake
+        flashNotice("正在保存实况…")
         Task { @MainActor [weak self] in
             guard let self else { return }
             // The paired movie is graded with the same look, but its camera
@@ -1191,18 +1319,35 @@ final class FilmCameraController: NSObject, ObservableObject {
             // survive, so `MovieGrade` copies those tracks across. If grading
             // is skipped or fails the original movie is filed, keeping the
             // Live Photo valid.
-            var video = movie
-            let look = self.currentMovieLook()
-            if !look.isIdentity, let graded = await MovieGrade.grade(source: movie, look: look) {
-                video = graded
-            }
+            async let stillData: Data = Task.detached(priority: .userInitiated) {
+                Self.bakedLookStill(photo, bake: bake)
+            }.value
+            async let gradedURL: URL? = MovieGrade.grade(source: movie, look: look)
+            let still = await stillData
+            let video = (await gradedURL) ?? movie
             do {
-                try await PhotoLibrary.saveLivePhoto(photo: photo, video: video)
+                try await PhotoLibrary.saveLivePhoto(photo: still, video: video)
                 self.flashNotice("实况照片已保存到相册")
             } catch {
                 self.flashNotice("实况保存失败：\(error.localizedDescription)")
             }
         }
+    }
+
+    /// Immutable snapshot of the viewfinder look for the still bake.
+    private struct StillBake: Sendable {
+        var gains: SIMD3<Float>
+        var tilt: Double
+        var cubeData: [Float16]?
+        var cubeSize: Int
+    }
+
+    private var currentStillBake: StillBake {
+        let cube = lookCube
+        return StillBake(gains: whiteBalanceGains,
+                         tilt: tiltShift,
+                         cubeData: cube?.data,
+                         cubeSize: cube?.size ?? 17)
     }
 
     fileprivate func finishRecording(url: URL, errorMessage: String?) {
@@ -1213,6 +1358,7 @@ final class FilmCameraController: NSObject, ObservableObject {
             flashNotice("录像失败：\(errorMessage)")
             return
         }
+        flashNotice("正在保存视频…")
         Task { @MainActor [weak self] in
             guard let self else { return }
             // Bake the viewfinder look (white balance, film / style cube,
@@ -1285,14 +1431,15 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
             if self.liveCaptureActive {
                 // Live Photo saves straight to Photos, so the look is baked in
                 // — without throwing away the MakerApple asset identifier
-                // that pairs the still with its movie.
-                let processed = self.bakedLookStill(data)
-                self.handleLivePhoto(data: processed)
+                // that pairs the still with its movie. The bake itself runs
+                // in `finishLivePhotoIfReady`, concurrently with the movie
+                // grade and off the main actor.
+                self.handleLivePhoto(data: data)
                 return
             }
             // Burst frames are filed without the editor, so the look is baked.
             if self.burstRemaining > 0 {
-                let frame = FilmShot(data: self.bakedLookStill(data))
+                let frame = FilmShot(data: Self.bakedLookStill(data, bake: self.currentStillBake))
                 self.burstCollector.append(frame)
                 self.burstRemaining -= 1
                 if self.burstRemaining > 0 {
@@ -1349,12 +1496,14 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
     /// Live Photos are paired with their movie through the MakerApple asset
     /// identifier carried in the JPEG properties; a plain re-encode would
     /// strip it and the pair would stop being a Live Photo.
-    private func bakedLookStill(_ data: Data) -> Data {
-        let gains = whiteBalanceGains
+    ///
+    /// `nonisolated` so the Live Photo path can run it on a background task,
+    /// side by side with the movie grade.
+    nonisolated private static func bakedLookStill(_ data: Data, bake: StillBake) -> Data {
+        let gains = bake.gains
         let wbActive = abs(gains.x - 1) > 0.001 || abs(gains.y - 1) > 0.001 || abs(gains.z - 1) > 0.001
-        let tilt = tiltShift
-        let cube = lookCube
-        guard wbActive || tilt > 0.001 || cube != nil else { return data }
+        let tilt = bake.tilt
+        guard wbActive || tilt > 0.001 || bake.cubeData != nil else { return data }
         guard let ci = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return data }
         var image = ci
         if wbActive, let filter = CIFilter(name: "CIColorMatrix") {
@@ -1368,19 +1517,20 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
         if tilt > 0.001 {
             image = PostGrade.tiltShift(image, strength: tilt)
         }
-        if let cube, let cubeData = Self.rgbaCubeData(cube.data, size: cube.size),
+        if let cube = bake.cubeData,
+           let cubeData = rgbaCubeData(cube, size: bake.cubeSize),
            let filter = CIFilter(name: "CIColorCube") {
             filter.setValue(image, forKey: kCIInputImageKey)
-            filter.setValue(cube.size, forKey: "inputCubeDimension")
+            filter.setValue(bake.cubeSize, forKey: "inputCubeDimension")
             filter.setValue(cubeData, forKey: "inputCubeData")
             if let out = filter.outputImage { image = out }
         }
         guard let cg = PostGrade.context.createCGImage(image, from: image.extent) else { return data }
-        return Self.jpegged(cg, like: data) ?? data
+        return jpegged(cg, like: data) ?? data
     }
 
     /// Half-float RGBA cube → the float32 RGBA data `CIColorCube` expects.
-    static func rgbaCubeData(_ half: [Float16], size: Int) -> Data? {
+    nonisolated static func rgbaCubeData(_ half: [Float16], size: Int) -> Data? {
         let count = size * size * size * 4
         guard size > 0, half.count >= count else { return nil }
         var rgba = [Float32](repeating: 1, count: count)
@@ -1390,7 +1540,7 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
 
     /// Re-encode a rendered image as JPEG while copying the source's metadata
     /// dictionary (EXIF, TIFF, MakerApple…), so identifiers survive.
-    private static func jpegged(_ image: CGImage, like source: Data) -> Data? {
+    nonisolated private static func jpegged(_ image: CGImage, like source: Data) -> Data? {
         guard let src = CGImageSourceCreateWithData(source as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else {
             return UIImage(cgImage: image).jpegData(compressionQuality: 0.95)

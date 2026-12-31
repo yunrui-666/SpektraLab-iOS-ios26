@@ -92,11 +92,16 @@ enum MovieGrade {
         }
         let out = FileManager.default.temporaryDirectory
             .appendingPathComponent("Graded-\(UUID().uuidString).mov")
-        guard let export = AVAssetExportSession(asset: asset,
-                                                presetName: AVAssetExportPresetHighestQuality) else {
+        // The HEVC preset keeps hardware encoding (H.264 at 4K60 is far slower
+        // and much larger); fall back when the system does not offer it.
+        let hevc = "AVAssetExportPresetHEVCHighestQuality"
+        let preset = AVAssetExportSession.allExportPresets().contains(hevc)
+            ? hevc : AVAssetExportPresetHighestQuality
+        guard let export = AVAssetExportSession(asset: asset, presetName: preset) else {
             return nil
         }
         export.videoComposition = composition
+        export.shouldOptimizeForNetworkUse = false
         export.outputURL = out
         export.outputFileType = .mov
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -130,9 +135,23 @@ enum MovieGrade {
 
         guard let writer = try? AVAssetWriter(outputURL: outURL, fileType: .mov) else { return false }
         let natural = videoTrack.naturalSize
-        let width = Int(natural.width.rounded())
-        let height = Int(natural.height.rounded())
-        guard width > 0, height > 0 else { return false }
+        let sourceWidth = Int(natural.width.rounded())
+        let sourceHeight = Int(natural.height.rounded())
+        guard sourceWidth > 0, sourceHeight > 0 else { return false }
+        // A Live Photo plays as a 3-second clip, so a long edge of 1920 is
+        // plenty — and re-encoding a 4K/60 movie frame by frame is what made
+        // Live Photo saves feel slow. Center the downscale on the even sizes
+        // HEVC encoders want.
+        let maxLongEdge = 1920
+        var width = sourceWidth
+        var height = sourceHeight
+        if max(sourceWidth, sourceHeight) > maxLongEdge {
+            let scale = Double(maxLongEdge) / Double(max(sourceWidth, sourceHeight))
+            width = max(2, Int((Double(sourceWidth) * scale).rounded(.down)) & ~1)
+            height = max(2, Int((Double(sourceHeight) * scale).rounded(.down)) & ~1)
+        }
+        let scaleX = CGFloat(width) / CGFloat(sourceWidth)
+        let scaleY = CGFloat(height) / CGFloat(sourceHeight)
         let bitrate = max(width * height * 5, 5_000_000)
         let videoWriteSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
@@ -209,7 +228,8 @@ enum MovieGrade {
                 guard waitReady(videoIn, writer) else { ok = false; break }
                 if let imageBuffer = CMSampleBufferGetImageBuffer(sample) {
                     let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-                    guard let graded = render(imageBuffer, look: look, cubeData: cubeData, pool: pool),
+                    guard let graded = render(imageBuffer, look: look, cubeData: cubeData, pool: pool,
+                                              scaleX: scaleX, scaleY: scaleY),
                           adaptor.append(graded, withPresentationTime: pts) else {
                         ok = false
                         break
@@ -276,7 +296,8 @@ enum MovieGrade {
     }
 
     private static func render(_ buffer: CVPixelBuffer, look: Look, cubeData: Data?,
-                               pool: CVPixelBufferPool) -> CVPixelBuffer? {
+                               pool: CVPixelBufferPool,
+                               scaleX: CGFloat, scaleY: CGFloat) -> CVPixelBuffer? {
         var image = CIImage(cvPixelBuffer: buffer)
         if look.hasWhiteBalance, let filter = CIFilter(name: "CIColorMatrix") {
             let g = look.gains
@@ -295,6 +316,9 @@ enum MovieGrade {
             filter.setValue(look.cubeSize, forKey: "inputCubeDimension")
             filter.setValue(cubeData, forKey: "inputCubeData")
             if let out = filter.outputImage { image = out }
+        }
+        if abs(scaleX - 1) > 0.001 || abs(scaleY - 1) > 0.001 {
+            image = image.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
         }
         var pixel: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixel) == kCVReturnSuccess,
