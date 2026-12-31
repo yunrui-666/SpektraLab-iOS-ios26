@@ -1564,6 +1564,42 @@ final class ViewModel: ObservableObject {
         libraryBusy = nil
     }
 
+    // MARK: - bindery studio
+
+    /// Full-quality prints for the bindery studio: every selected photograph
+    /// rendered with its look, capped at 2400 px on the long edge so a whole
+    /// selection can sit in memory while the studio composes. A photograph
+    /// whose engine render fails falls back to its wall thumbnail.
+    @MainActor
+    func loadBinderySources(ids: [UUID]) async -> [BinderySource] {
+        let targets = ids.compactMap { id in library.first { $0.id == id } }
+        var out: [BinderySource] = []
+        for (offset, photo) in targets.enumerated() {
+            libraryBusy = "正在准备照片 \(offset + 1)/\(targets.count)"
+            let film = photo.recipe.filmStock == StockCatalog.noEffectID
+                ? "原片 ORIGINAL"
+                : filmName(for: photo.recipe.filmStock)
+            let paper = photo.recipe.filmStock == StockCatalog.noEffectID
+                ? "原始照片"
+                : (papers.first { $0.id == photo.recipe.printStock }?.name ?? photo.recipe.printStock)
+            var image = photo.thumbnail
+            do {
+                let cg = try await renderFullPrint(photo: photo, recipe: photo.recipe)
+                let capped = await Task.detached(priority: .userInitiated) {
+                    BinderyArt.downscale(cg, maxLongEdge: 2400)
+                }.value
+                image = UIImage(cgImage: capped, scale: 1, orientation: .up)
+            } catch {
+                // keep the wall thumbnail; the studio still composes
+            }
+            out.append(BinderySource(id: photo.id, image: image,
+                                     film: film, paper: paper, date: photo.createdAt))
+            await Task.yield()
+        }
+        libraryBusy = nil
+        return out
+    }
+
     /// A short shareable code carrying the look currently on the canvas.
     var recipeCode: String? {
         guard let data = try? JSONEncoder().encode(currentRecipe) else { return nil }

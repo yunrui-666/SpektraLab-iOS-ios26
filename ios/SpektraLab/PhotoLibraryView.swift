@@ -70,6 +70,7 @@ struct PhotoLibraryView: View {
     @State private var deleteIDs: Set<UUID> = []
     @State private var showingDelete = false
     @State private var showingSettings = false
+    @State private var showingBindery = false
     @ObservedObject private var updates = UpdateChecker.shared
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 4, alignment: .top),
@@ -153,6 +154,13 @@ struct PhotoLibraryView: View {
         }
         .sheet(isPresented: $showingSettings) {
             SettingsView()
+                .environmentObject(model)
+        }
+        .sheet(isPresented: $showingBindery) {
+            BinderyScreen(sourceIDs: selected.intersection(selectablePhotoIDs).sorted { a, b in
+                (model.library.first { $0.id == a }?.createdAt ?? .distantPast)
+                    < (model.library.first { $0.id == b }?.createdAt ?? .distantPast)
+            })
                 .environmentObject(model)
         }
         .sheet(item: $updates.availableUpdate) { update in
@@ -731,6 +739,12 @@ struct PhotoLibraryView: View {
                         Label("生成 4:5 配方海报", systemImage: "photo.artframe")
                     }
                     .disabled(selected.count != 1)
+                    Divider()
+                    Button {
+                        showingBindery = true
+                    } label: {
+                        Label("装帧工作室（边框 · 拼图 · 照片书）", systemImage: "book.closed")
+                    }
                     Divider()
                     Button {
                         _ = model.importRecipeCode(UIPasteboard.general.string)

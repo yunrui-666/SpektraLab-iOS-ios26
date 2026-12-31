@@ -57,7 +57,7 @@ APP = "SpektraLab"
 PRODUCT_NAME = "SpektraLab"
 IOS_MIN = "17.0"
 MARKETING_VERSION = "1.3.0"
-BUILD_NUMBER = "12"
+BUILD_NUMBER = "13"
 
 # Signing, from the environment: a development certificate is not in this
 # repository and must not be.
