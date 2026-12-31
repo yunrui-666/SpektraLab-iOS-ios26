@@ -849,7 +849,7 @@ struct FilmCameraScreen: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(model.films) { stock in
+                        ForEach([StockCatalog.noEffectStock] + model.films) { stock in
                             Button {
                                 selectedFilm = stock.id
                             } label: {
@@ -905,6 +905,9 @@ struct FilmCameraScreen: View {
     }
 
     private var currentFilmName: String {
+        if selectedFilm == StockCatalog.noEffectID {
+            return previewCalibrating ? "无效果 · 校准中…" : "无效果 · 原片"
+        }
         let name = model.films.first(where: { $0.id == selectedFilm })?.name ?? "选择胶片"
         return previewCalibrating ? "\(name) · 校准中…" : name
     }

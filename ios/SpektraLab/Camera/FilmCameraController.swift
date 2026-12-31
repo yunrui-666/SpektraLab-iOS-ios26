@@ -199,6 +199,11 @@ final class FilmCameraController: NSObject, ObservableObject {
     private var pendingExposure: Data?
     /// White balance gains currently applied to the viewfinder and captures.
     private var whiteBalanceGains = SIMD3<Float>(1, 1, 1)
+    /// The look cube the viewfinder is currently showing (film preview or a
+    /// custom style LUT), kept so live photos, bursts and movies can be baked
+    /// with the same look the shooter saw. nil = 无效果 (plain original).
+    private var previewCube: [Float16]?
+    private var previewCubeSize = FilmLookTable.dimension
 
     private let movieOutput = AVCaptureMovieFileOutput()
     private var movieAttached = false
@@ -494,17 +499,43 @@ final class FilmCameraController: NSObject, ObservableObject {
     func setPreviewFilm(_ stock: Stock?) {
         guard selectedStyleID == nil else { return }
         guard let stock else {
+            previewCube = nil
             renderer.updateLUT(cube: nil, size: FilmLookTable.dimension)
             return
         }
-        renderer.updateLUT(cube: FilmLookTable.cube(for: stock), size: FilmLookTable.dimension)
+        let cube = FilmLookTable.cube(for: stock)
+        previewCube = cube
+        previewCubeSize = FilmLookTable.dimension
+        renderer.updateLUT(cube: cube, size: FilmLookTable.dimension)
     }
 
     /// Replace the viewfinder LUT with a cube baked by the real engine
     /// (`PreviewLUTBaker`), so the preview matches the darkroom's print.
     func setBakedPreview(cube: [Float16], dimension: Int) {
+        previewCube = cube
+        previewCubeSize = dimension
         guard selectedStyleID == nil else { return }
         renderer.updateLUT(cube: cube, size: dimension)
+    }
+
+    /// The cube the viewfinder is looking through right now: a custom style
+    /// wins over the film strip; nil when "无效果" is selected.
+    private var lookCube: (data: [Float16], size: Int)? {
+        if let styleID = selectedStyleID, let cube = StyleLUTLibrary.shared.halfCubeRGBA(for: styleID) {
+            return (cube.data, cube.size)
+        }
+        if let previewCube { return (previewCube, previewCubeSize) }
+        return nil
+    }
+
+    /// The full look (white balance + cube + tilt-shift) for baking into
+    /// images and movies.
+    private func currentMovieLook() -> MovieGrade.Look {
+        let cube = lookCube
+        return MovieGrade.Look(gains: whiteBalanceGains,
+                               cube: cube?.data,
+                               cubeSize: cube?.size ?? 17,
+                               tilt: tiltShift)
     }
 
     // MARK: - custom LUT style
@@ -1056,8 +1087,15 @@ final class FilmCameraController: NSObject, ObservableObject {
 
     private func captureOnePhoto(liveMovieURL: URL? = nil) {
         let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
-        applyFlash(to: settings)
-        settings.photoQualityPrioritization = .quality
+        if liveMovieURL != nil {
+            // Live Photos cannot be taken with the flash, and the .balanced
+            // prioritisation keeps the movie attached; a flash or .quality
+            // request makes AVFoundation drop the paired movie.
+            settings.photoQualityPrioritization = .balanced
+        } else {
+            applyFlash(to: settings)
+            settings.photoQualityPrioritization = .quality
+        }
         if let liveMovieURL {
             settings.livePhotoMovieFileURL = liveMovieURL
         }
@@ -1088,69 +1126,23 @@ final class FilmCameraController: NSObject, ObservableObject {
         isCapturing = false
         Task { @MainActor [weak self] in
             guard let self else { return }
-            // The paired movie gets the same white balance / tilt-shift /
-            // style the still was baked with, so motion and still agree.
-            let gradedMovie = await self.gradedLiveMovie(from: movie,
-                                                         gains: self.whiteBalanceGains,
-                                                         styleID: self.selectedStyleID,
-                                                         tilt: self.tiltShift)
+            // The paired movie is graded with the same look, but its camera
+            // metadata (asset identifier + still-image-time track) has to
+            // survive, so `MovieGrade` copies those tracks across. If grading
+            // is skipped or fails the original movie is filed, keeping the
+            // Live Photo valid.
+            var video = movie
+            let look = self.currentMovieLook()
+            if !look.isIdentity, let graded = await MovieGrade.grade(source: movie, look: look) {
+                video = graded
+            }
             do {
-                try await PhotoLibrary.saveLivePhoto(photo: photo, video: gradedMovie)
+                try await PhotoLibrary.saveLivePhoto(photo: photo, video: video)
                 self.flashNotice("实况照片已保存到相册")
             } catch {
                 self.flashNotice("实况保存失败：\(error.localizedDescription)")
             }
         }
-    }
-
-    /// Grade the Live Photo's paired movie with the same look the still got.
-    /// Returns the source URL when nothing needs grading or the export fails.
-    private func gradedLiveMovie(from source: URL, gains: SIMD3<Float>,
-                                 styleID: String?, tilt: Double) async -> URL {
-        let needsGrade = abs(gains.x - 1) > 0.001 || abs(gains.y - 1) > 0.001
-            || abs(gains.z - 1) > 0.001 || styleID != nil || tilt > 0.001
-        guard needsGrade else { return source }
-        let asset = AVURLAsset(url: source)
-        let cube = styleID.flatMap { StyleLUTLibrary.shared.colorCubeData(for: $0) }
-        let composition = AVVideoComposition(asset: asset) { request in
-            var image = request.sourceImage
-            if abs(gains.x - 1) > 0.001 || abs(gains.y - 1) > 0.001 || abs(gains.z - 1) > 0.001,
-               let filter = CIFilter(name: "CIColorMatrix") {
-                filter.setValue(image, forKey: kCIInputImageKey)
-                filter.setValue(CIVector(x: CGFloat(gains.x), y: 0, z: 0, w: 0), forKey: "inputRVector")
-                filter.setValue(CIVector(x: 0, y: CGFloat(gains.y), z: 0, w: 0), forKey: "inputGVector")
-                filter.setValue(CIVector(x: 0, y: 0, z: CGFloat(gains.z), w: 0), forKey: "inputBVector")
-                filter.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
-                if let out = filter.outputImage { image = out }
-            }
-            if let cube, let filter = CIFilter(name: "CIColorCube") {
-                filter.setValue(image, forKey: kCIInputImageKey)
-                filter.setValue(cube.size, forKey: "inputCubeDimension")
-                filter.setValue(cube.data, forKey: "inputCubeData")
-                if let out = filter.outputImage { image = out }
-            }
-            if tilt > 0.001 {
-                image = PostGrade.tiltShift(image, strength: tilt)
-            }
-            request.finish(with: image, context: nil)
-        }
-        guard let export = AVAssetExportSession(asset: asset,
-                                                presetName: AVAssetExportPresetHighestQuality) else {
-            return source
-        }
-        export.videoComposition = composition
-        let out = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Live-graded-\(UUID().uuidString).mov")
-        export.outputURL = out
-        export.outputFileType = .mov
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            export.exportAsynchronously { continuation.resume() }
-        }
-        if export.status == .completed, FileManager.default.fileExists(atPath: out.path) {
-            return out
-        }
-        try? FileManager.default.removeItem(at: out)
-        return source
     }
 
     fileprivate func finishRecording(url: URL, errorMessage: String?) {
@@ -1162,11 +1154,20 @@ final class FilmCameraController: NSObject, ObservableObject {
             return
         }
         Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Bake the viewfinder look (white balance, film / style cube,
+            // tilt-shift) into the clip before it goes to the library, so the
+            // recorded movie matches what was on screen while recording.
+            var target = url
+            let look = self.currentMovieLook()
+            if !look.isIdentity, let graded = await MovieGrade.grade(source: url, look: look) {
+                target = graded
+            }
             do {
-                try await PhotoLibrary.saveVideo(at: url)
-                self?.flashNotice("视频已保存到相册")
+                try await PhotoLibrary.saveVideo(at: target)
+                self.flashNotice("视频已保存到相册")
             } catch {
-                self?.flashNotice("视频保存失败：\(error.localizedDescription)")
+                self.flashNotice("视频保存失败：\(error.localizedDescription)")
             }
         }
     }
@@ -1222,14 +1223,16 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             if self.liveCaptureActive {
-                // Live Photo saves straight to Photos, so the look is baked in.
-                let processed = self.processStill(data, bakeStyle: true)
+                // Live Photo saves straight to Photos, so the look is baked in
+                // — without throwing away the MakerApple asset identifier
+                // that pairs the still with its movie.
+                let processed = self.bakedLookStill(data)
                 self.handleLivePhoto(data: processed)
                 return
             }
             // Burst frames are filed without the editor, so the look is baked.
             if self.burstRemaining > 0 {
-                let frame = FilmShot(data: self.processStill(data, bakeStyle: true))
+                let frame = FilmShot(data: self.bakedLookStill(data))
                 self.burstCollector.append(frame)
                 self.burstRemaining -= 1
                 if self.burstRemaining > 0 {
@@ -1278,6 +1281,72 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
             out = graded
         }
         return out
+    }
+
+    /// Bake the current viewfinder look (white balance → tilt-shift → film /
+    /// style cube) into a captured JPEG destined for the system library
+    /// (Live Photos, burst frames) while **keeping the photo's metadata** —
+    /// Live Photos are paired with their movie through the MakerApple asset
+    /// identifier carried in the JPEG properties; a plain re-encode would
+    /// strip it and the pair would stop being a Live Photo.
+    private func bakedLookStill(_ data: Data) -> Data {
+        let gains = whiteBalanceGains
+        let wbActive = abs(gains.x - 1) > 0.001 || abs(gains.y - 1) > 0.001 || abs(gains.z - 1) > 0.001
+        let tilt = tiltShift
+        let cube = lookCube
+        guard wbActive || tilt > 0.001 || cube != nil else { return data }
+        guard let ci = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return data }
+        var image = ci
+        if wbActive, let filter = CIFilter(name: "CIColorMatrix") {
+            filter.setValue(image, forKey: kCIInputImageKey)
+            filter.setValue(CIVector(x: CGFloat(gains.x), y: 0, z: 0, w: 0), forKey: "inputRVector")
+            filter.setValue(CIVector(x: 0, y: CGFloat(gains.y), z: 0, w: 0), forKey: "inputGVector")
+            filter.setValue(CIVector(x: 0, y: 0, z: CGFloat(gains.z), w: 0), forKey: "inputBVector")
+            filter.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+            if let out = filter.outputImage { image = out }
+        }
+        if tilt > 0.001 {
+            image = PostGrade.tiltShift(image, strength: tilt)
+        }
+        if let cube, let cubeData = Self.rgbaCubeData(cube.data, size: cube.size),
+           let filter = CIFilter(name: "CIColorCube") {
+            filter.setValue(image, forKey: kCIInputImageKey)
+            filter.setValue(cube.size, forKey: "inputCubeDimension")
+            filter.setValue(cubeData, forKey: "inputCubeData")
+            if let out = filter.outputImage { image = out }
+        }
+        guard let cg = PostGrade.context.createCGImage(image, from: image.extent) else { return data }
+        return Self.jpegged(cg, like: data) ?? data
+    }
+
+    /// Half-float RGBA cube → the float32 RGBA data `CIColorCube` expects.
+    static func rgbaCubeData(_ half: [Float16], size: Int) -> Data? {
+        let count = size * size * size * 4
+        guard size > 0, half.count >= count else { return nil }
+        var rgba = [Float32](repeating: 1, count: count)
+        for i in 0..<count { rgba[i] = Float32(half[i]) }
+        return rgba.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+
+    /// Re-encode a rendered image as JPEG while copying the source's metadata
+    /// dictionary (EXIF, TIFF, MakerApple…), so identifiers survive.
+    private static func jpegged(_ image: CGImage, like source: Data) -> Data? {
+        guard let src = CGImageSourceCreateWithData(source as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else {
+            return UIImage(cgImage: image).jpegData(compressionQuality: 0.95)
+        }
+        var out = props
+        out[kCGImagePropertyOrientation] = 1
+        let buffer = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(buffer as CFMutableData,
+                                                          UTType.jpeg.identifier as CFString, 1, nil) else {
+            return UIImage(cgImage: image).jpegData(compressionQuality: 0.95)
+        }
+        CGImageDestinationAddImage(dest, image, out as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            return UIImage(cgImage: image).jpegData(compressionQuality: 0.95)
+        }
+        return buffer as Data
     }
 
     private static func applyingTiltShift(_ data: Data, strength: Double) -> Data {
