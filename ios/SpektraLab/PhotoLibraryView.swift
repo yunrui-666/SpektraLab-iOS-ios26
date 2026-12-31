@@ -66,72 +66,52 @@ struct PhotoLibraryView: View {
     @State private var showingFileImporter = false
     @State private var showingCamera = false
     @State private var selecting = false
-    @State private var selectedOrder: [UUID] = []
+    @State private var selected: Set<UUID> = []
     @State private var deleteIDs: Set<UUID> = []
     @State private var showingDelete = false
     @State private var showingSettings = false
     @ObservedObject private var updates = UpdateChecker.shared
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 2, alignment: .top),
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 4, alignment: .top),
                                 count: 3)
 
-    // Android gallery palette (FilmRollScreen.kt) so both apps read alike.
-    private static let amber = Color(red: 0.910, green: 0.722, blue: 0.294)        // #E8B84B
-    private static let inkTitle = Color(red: 0.961, green: 0.961, blue: 0.969)     // #F5F5F7
-    private static let inkChip = Color(red: 0.918, green: 0.918, blue: 0.937)      // #EAEAEF
-    private static let inkSub = Color(red: 0.490, green: 0.490, blue: 0.529)       // #7D7D87
-    private static let chipBG = Color(red: 0.082, green: 0.082, blue: 0.094)       // #151518
-    private static let chipBorder = Color(red: 0.157, green: 0.157, blue: 0.188)   // #282830
-    private static let pillBG = Color(red: 0.102, green: 0.102, blue: 0.125)       // #1A1A20
-    private static let pillBorder = Color(red: 0.196, green: 0.196, blue: 0.235)   // #32323C
-    private static let tileBG = Color(red: 0.067, green: 0.067, blue: 0.078)       // #111114
-    private static let dockBG = Color(red: 0.078, green: 0.078, blue: 0.094)       // #141418
-    private static let disabledTint = Color(red: 0.329, green: 0.329, blue: 0.369) // #54545E
-    private static let waitingTint = Color(red: 0.831, green: 0.663, blue: 0.333)  // #D4A955
-    private static let dangerTint = Color(red: 1.0, green: 0.42, blue: 0.42)       // #FF6B6B
-
-    private var selectedSet: Set<UUID> { Set(selectedOrder) }
-
-    private var selectableIDs: [UUID] {
-        let source = model.recipeSourcePhotoID
-        return model.library.map(\.id).filter { $0 != source }
-    }
-
-    private var validSelected: Set<UUID> {
-        var ids = selectedSet
-        if let source = model.recipeSourcePhotoID { ids.remove(source) }
+    private var selectablePhotoIDs: Set<UUID> {
+        var ids = Set(model.library.map(\.id))
+        if let source = model.recipeSourcePhotoID {
+            ids.remove(source)
+        }
         return ids
-    }
-
-    private var allSelected: Bool {
-        let ids = selectableIDs
-        return !ids.isEmpty && ids.allSatisfy { selectedSet.contains($0) }
     }
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Color.black.ignoresSafeArea()
+            LabBackdrop()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 18) {
                     header
-                    if let recipe = model.clipboardRecipe, !selecting {
-                        clipboardStrip(recipe)
-                            .padding(.horizontal, 12)
-                            .padding(.bottom, 8)
+                    if let recipe = model.clipboardRecipe {
+                        clipboardBanner(recipe)
                     }
                     if model.library.isEmpty {
                         emptyState
                     } else {
+                        sectionHeader
                         wall
                     }
                 }
-                .padding(.bottom, selecting ? 116 : 24)
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                .padding(.bottom, selecting ? 148 : (model.library.isEmpty ? 44 : 124))
             }
             .scrollIndicators(.hidden)
 
             if selecting {
-                batchDock
+                selectionBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(2)
+            } else if !model.library.isEmpty {
+                filmWorkbench
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .zIndex(2)
             }
@@ -139,7 +119,7 @@ struct PhotoLibraryView: View {
             if let message = model.libraryMessage {
                 toast(message)
                     .padding(.horizontal, 20)
-                    .padding(.bottom, selecting ? 110 : 22)
+                    .padding(.bottom, selecting ? 128 : (model.library.isEmpty ? 18 : 108))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .zIndex(3)
@@ -151,21 +131,15 @@ struct PhotoLibraryView: View {
                     .zIndex(4)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: selecting)
-        .animation(.easeOut(duration: 0.18), value: selectedOrder)
-        .animation(.easeOut(duration: 0.2), value: model.libraryMessage)
+        .animation(.snappy(duration: 0.28), value: selecting)
+        .animation(.snappy(duration: 0.22), value: selected)
+        .animation(.snappy(duration: 0.22), value: model.libraryMessage)
         .animation(.easeInOut(duration: 0.18), value: model.libraryBusy)
-        .sensoryFeedback(.selection, trigger: selectedOrder)
+        .sensoryFeedback(.selection, trigger: selected)
         .onChange(of: model.recipeSourcePhotoID) { _, source in
             if let source {
-                selectedOrder.removeAll { $0 == source }
+                selected.remove(source)
             }
-        }
-        .onChange(of: model.library.count) { _, _ in
-            // Drop selected ids that no longer exist (deleted / reloaded).
-            let alive = Set(model.library.map(\.id))
-            selectedOrder.removeAll { !alive.contains($0) }
-            if model.library.isEmpty { exitSelection() }
         }
         .fileImporter(isPresented: $showingFileImporter,
                       allowedContentTypes: [.image, .rawImage],
@@ -194,18 +168,18 @@ struct PhotoLibraryView: View {
                 await UpdateChecker.shared.autoCheck()
             }
         }
-        .confirmationDialog("批量删除 \(deleteIDs.count) 项？",
+        .confirmationDialog("删除这些照片？",
                             isPresented: $showingDelete,
                             titleVisibility: .visible) {
-            Button("确认删除", role: .destructive) {
+            Button("删除 \(deleteIDs.count) 张照片", role: .destructive) {
                 model.deletePhotos(deleteIDs)
-                selectedOrder.removeAll { deleteIDs.contains($0) }
+                selected.subtract(deleteIDs)
                 deleteIDs = []
-                if model.library.isEmpty { exitSelection() }
+                if model.library.isEmpty { selecting = false }
             }
             Button("取消", role: .cancel) { deleteIDs = [] }
         } message: {
-            Text("将从 One Photo 相册与底片缓存中永久删除所选 \(deleteIDs.count) 项，系统相册中已保存的成片副本不受影响。")
+            Text("原图和缩略图都会从 One Photo 的照片库移除，不会影响系统相册。")
         }
         .task(id: model.libraryMessage) {
             guard model.libraryMessage != nil else { return }
@@ -214,105 +188,94 @@ struct PhotoLibraryView: View {
         }
     }
 
-    // MARK: - header (Android FilmRollScreen style)
+    // MARK: - header
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 6) {
-            Button {
-                if selecting {
-                    exitSelection()
-                } else {
-                    showingCamera = true
-                }
-            } label: {
-                Image(systemName: selecting ? "chevron.left" : "arrow.left")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.949, green: 0.949, blue: 0.957))
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(selecting ? "退出多选" : "返回相机")
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(selecting ? "已选 \(selectedOrder.count) 项" : "相册")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(selecting ? Self.amber : Self.inkTitle)
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("ONE PHOTO")
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(1.8)
+                    .foregroundStyle(Color.labRed.opacity(0.82))
+                Text(selecting ? "选择照片" : "照片库")
+                    .font(.system(size: 34, weight: .bold))
+                    .tracking(-0.6)
+                    .foregroundStyle(Color.labCream)
                     .lineLimit(1)
-                    .contentTransition(.numericText())
                 Text(subtitle)
-                    .font(.system(size: 11, weight: .regular, design: .monospaced))
-                    .foregroundStyle(model.libraryBusy != nil && !selecting ? Self.waitingTint : Self.inkSub)
+                    .font(.footnote.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.labCream.opacity(0.48))
                     .lineLimit(1)
             }
-            Spacer(minLength: 4)
-
-            if selecting {
-                HStack(spacing: 6) {
-                    Button {
-                        toggleSelectAll()
-                    } label: {
-                        Text(allSelected ? "全不选" : "全选")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Self.inkChip)
-                            .padding(.horizontal, 11)
-                            .frame(height: 29)
-                            .background(Self.pillBG, in: Capsule())
-                            .overlay { Capsule().strokeBorder(Self.pillBorder, lineWidth: 0.7) }
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        exitSelection()
-                    } label: {
-                        Text("完成")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 12)
-                            .frame(height: 29)
-                            .background(Self.amber, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            } else {
-                HStack(spacing: 6) {
-                    PhotosPicker(selection: $pickerItems,
-                                 maxSelectionCount: 200,
-                                 matching: .images) {
-                        chip(icon: "photo.badge.plus", title: "导入", tint: Self.amber)
-                    }
-                    .tint(Self.inkTitle)
-                    .contextMenu {
-                        Button {
-                            showingFileImporter = true
-                        } label: {
-                            Label("从文件导入 RAW / JPEG", systemImage: "folder")
-                        }
-                    }
-                    .accessibilityLabel("导入照片")
-
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
                     if !model.library.isEmpty {
                         Button {
-                            enterSelection()
+                            withAnimation(.snappy(duration: 0.2)) {
+                                selecting.toggle()
+                                if !selecting { selected.removeAll() }
+                            }
                         } label: {
-                            chip(icon: "checklist", title: "多选", tint: Self.inkChip)
+                            Image(systemName: selecting ? "xmark" : "checkmark.circle")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(Color.labCream)
+                                .frame(width: 44, height: 44)
+                                .labGlassInteractive(in: Circle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("多选")
+                        .accessibilityLabel(selecting ? "结束选择" : "选择照片")
                     }
 
-                    Button {
-                        showingSettings = true
-                    } label: {
-                        chip(icon: "gearshape", title: "设置", tint: Self.inkChip)
+                    if !selecting {
+                        if FilmCameraController.isAvailable {
+                            Button {
+                                showingCamera = true
+                            } label: {
+                                Image(systemName: "camera")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(Color.labCream)
+                                    .frame(width: 44, height: 44)
+                                    .labGlassInteractive(in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("拍摄照片")
+                        }
+
+                        PhotosPicker(selection: $pickerItems,
+                                     maxSelectionCount: 100,
+                                     matching: .images) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Color.labCream)
+                                .frame(width: 44, height: 44)
+                                .labGlassInteractive(in: Circle())
+                        }
+                        .tint(Color.labCream)
+                        .accessibilityLabel("导入照片")
+                        .contextMenu {
+                            Button {
+                                showingFileImporter = true
+                            } label: {
+                                Label("从文件导入 RAW / JPEG", systemImage: "folder")
+                            }
+                        }
+
+                        Button {
+                            showingSettings = true
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(Color.labCream)
+                                .frame(width: 44, height: 44)
+                                .labGlassInteractive(in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("设置")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("设置")
-                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.top, 2)
         .onChange(of: pickerItems) { _, items in
             guard !items.isEmpty else { return }
             Task { @MainActor in
@@ -322,39 +285,26 @@ struct PhotoLibraryView: View {
         }
     }
 
-    nonisolated private func chip(icon: String, title: String, tint: Color) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(tint)
-            Text(title)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(Self.inkChip)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 29)
-        .background(Self.chipBG, in: Capsule())
-        .overlay { Capsule().strokeBorder(Self.chipBorder, lineWidth: 0.7) }
-    }
-
     private var subtitle: String {
-        if selecting { return "支持批量换卷、导出、印样(2–9张)与删除" }
-        if model.library.isEmpty { return "0 项 · 返回拍摄或导入照片" }
-        return "\(model.library.count) 项 · 长按可多选"
+        let edited = model.library.filter(\.isEdited).count
+        if model.library.isEmpty { return "导入一组照片，统一调色" }
+        if selecting {
+            return selected.isEmpty ? "轻点照片进行多选" : "已选 \(selected.count) 张 · 共 \(model.library.count) 张"
+        }
+        return "\(model.library.count) 张照片 · \(edited) 张已调色"
     }
 
-    private func clipboardStrip(_ recipe: PhotoRecipe) -> some View {
+    private func clipboardBanner(_ recipe: PhotoRecipe) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "doc.on.doc.fill")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Self.inkSub)
+                .foregroundStyle(Color.labCream.opacity(0.58))
             Text("剪贴板配方")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Self.inkSub)
+                .foregroundStyle(Color.labCream.opacity(0.48))
             Text(model.filmName(for: recipe.filmStock))
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Self.inkTitle)
+                .foregroundStyle(Color.labCream.opacity(0.92))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Spacer(minLength: 0)
@@ -362,294 +312,591 @@ struct PhotoLibraryView: View {
                  ? "来源照片已锁定"
                  : (selecting ? "选择后粘贴" : "长按照片可复制"))
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(Self.inkSub.opacity(0.85))
+                .foregroundStyle(Color.labCream.opacity(0.38))
         }
-        .padding(.horizontal, 12)
-        .frame(height: 36)
-        .background(Self.chipBG, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Self.chipBorder, lineWidth: 0.7)
-        }
+        .padding(.horizontal, 13)
+        .frame(height: 40)
+        .labGlass(in: Capsule())
     }
 
-    // MARK: - the wall (3 columns, 2 pt gutters, 0.86 portrait tiles)
+    private var sectionHeader: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(selecting ? "轻点以选择" : "全部照片")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.labCream.opacity(0.76))
+            Spacer()
+            Text(selecting ? "\(selected.count) / \(model.library.count)" : "长按管理")
+                .font(.caption2.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(Color.labCream.opacity(0.34))
+        }
+        .padding(.horizontal, 1)
+    }
 
-    private var wall: some View {
-        LazyVGrid(columns: columns, spacing: 2) {
-            ForEach(model.library) { photo in
-                galleryTile(photo)
+    /// The wall's editing dock. It keeps the measured film rolls visible at
+    /// all times, so the library reads as a darkroom rather than a gallery.
+    private var filmWorkbench: some View {
+        HStack(spacing: 9) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Image(systemName: "film")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("胶片实验室")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .foregroundStyle(Color.labCream.opacity(0.88))
+                Text("点按直接试色")
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(Color.labCream.opacity(0.38))
+            }
+            .frame(width: 80, alignment: .leading)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(width: 1, height: 34)
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(model.films) { stock in
+                            Button {
+                                openQuickEdit(with: stock)
+                            } label: {
+                                VStack(spacing: 2) {
+                                    StockArtwork(stock: stock)
+                                        .frame(width: 34, height: 42)
+                                        .overlay(alignment: .topTrailing) {
+                                            if stock.id == model.filmStock {
+                                                Circle()
+                                                    .fill(Color.labRed)
+                                                    .frame(width: 5, height: 5)
+                                                    .offset(x: 2, y: -2)
+                                            }
+                                        }
+                                    Text(compactStockName(stock))
+                                        .font(.system(size: 7.5, weight: .medium))
+                                        .foregroundStyle(stock.id == model.filmStock
+                                                         ? Color.labCream.opacity(0.88)
+                                                         : Color.labCream.opacity(0.40))
+                                        .multilineTextAlignment(.center)
+                                        .lineLimit(2)
+                                        .frame(width: 50)
+                                }
+                                .frame(width: 50, height: 58)
+                            }
+                            .buttonStyle(.plain)
+                            .id(stock.id)
+                            .accessibilityLabel("使用 \(stock.name) 编辑最新照片")
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                }
+                .onAppear {
+                    proxy.scrollTo(model.filmStock, anchor: .center)
+                }
+                .onChange(of: model.filmStock) { _, stock in
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        proxy.scrollTo(stock, anchor: .center)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 58)
+
+            Button {
+                openQuickEdit(with: nil)
+            } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("调色")
+                        .font(.system(size: 8.5, weight: .semibold))
+                }
+                .foregroundStyle(Color.labCream)
+                .frame(width: 44, height: 52)
+                .background(Color.labRed.opacity(0.22),
+                            in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("编辑最新照片")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .labGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.30), radius: 24, y: 10)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
+    }
+
+    private func compactStockName(_ stock: Stock) -> String {
+        var name = stock.name
+        for prefix in ["Kodak ", "Fujifilm ", "Ilford ", "CineStill "] {
+            name = name.replacingOccurrences(of: prefix, with: "")
+        }
+        let words = name.split(separator: " ")
+        return words.prefix(2).joined(separator: " ")
+    }
+
+    private func openQuickEdit(with stock: Stock?) {
+        guard let photo = model.library.first else { return }
+        Task { @MainActor in
+            await model.openLibraryPhoto(photo.id)
+            guard model.editingPhotoID != nil else { return }
+            if let stock {
+                model.filmChanged(stock.id)
             }
         }
     }
 
-    private func galleryTile(_ photo: LibraryPhoto) -> some View {
-        let isRecipeSource = model.recipeSourcePhotoID == photo.id
-        let index = selectedOrder.firstIndex(of: photo.id)
-        let isSelected = index != nil
-        let shape = RoundedRectangle(cornerRadius: 2, style: .continuous)
+    // MARK: - the wall
 
-        return Self.tileBG
-            .aspectRatio(0.86, contentMode: .fit)
+    private var wall: some View {
+        LazyVGrid(columns: columns, spacing: 4) {
+            ForEach(model.library) { photo in
+                photoTile(photo)
+                    .contextMenu {
+                        Button {
+                            Task { @MainActor in await model.openLibraryPhoto(photo.id) }
+                        } label: {
+                            Label("编辑", systemImage: "slider.horizontal.3")
+                        }
+                        Button {
+                            copyRecipe(from: photo.id)
+                        } label: {
+                            Label("复制配方", systemImage: "doc.on.doc")
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            deleteIDs = [photo.id]
+                            showingDelete = true
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+            }
+        }
+    }
+
+    private func photoTile(_ photo: LibraryPhoto) -> some View {
+        let isSelected = selected.contains(photo.id)
+        let isRecipeSource = model.recipeSourcePhotoID == photo.id
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+
+        return Color.labPanel
+            .aspectRatio(1, contentMode: .fit)
             .overlay {
-                ZStack {
+                ZStack(alignment: .bottom) {
                     Image(uiImage: photo.thumbnail)
                         .resizable()
                         .scaledToFill()
-                        .saturation(isRecipeSource ? 0.15 : 1)
+                        .saturation(isRecipeSource ? 0.12 : 1)
+
+                    if photo.isEdited {
+                        LinearGradient(colors: [.clear, .black.opacity(0.62)],
+                                       startPoint: .center, endPoint: .bottom)
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(Color.labRed.opacity(0.92))
+                                .frame(width: 4, height: 4)
+                            Text(model.filmName(for: photo.recipe.filmStock))
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.72)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.bottom, 7)
+                    }
+
                     if isSelected {
-                        Self.amber.opacity(0.16)
+                        Color.labRed.opacity(0.10)
+                    }
+                    if isRecipeSource {
+                        Color.black.opacity(selecting ? 0.34 : 0.24)
                     }
                 }
             }
             .clipShape(shape)
             .overlay {
-                if isSelected {
-                    shape.strokeBorder(Self.amber, lineWidth: 2)
+                shape.strokeBorder(isSelected ? Color.labRed : Color.white.opacity(0.055),
+                                   lineWidth: isSelected ? 2 : 1)
+            }
+            .overlay(alignment: .topTrailing) {
+                if selecting {
+                    if isRecipeSource {
+                        ZStack {
+                            Circle().fill(Color.black.opacity(0.48))
+                            Circle().strokeBorder(Color.white.opacity(0.40), lineWidth: 1)
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Color.white.opacity(0.82))
+                        }
+                        .frame(width: 22, height: 22)
+                        .padding(6)
+                    } else {
+                        ZStack {
+                            Circle()
+                                .fill(isSelected ? Color.labRed : Color.black.opacity(0.28))
+                            Circle()
+                                .strokeBorder(Color.white.opacity(isSelected ? 0 : 0.72), lineWidth: 1.5)
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .frame(width: 22, height: 22)
+                        .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+                        .padding(6)
+                    }
+                } else if isRecipeSource {
+                    ZStack {
+                        Circle().fill(Color.black.opacity(0.46))
+                        Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Color.white.opacity(0.78))
+                    }
+                    .frame(width: 22, height: 22)
+                    .padding(6)
+                } else if photo.isEdited {
+                    Menu {
+                        Button {
+                            Task { @MainActor in await model.openLibraryPhoto(photo.id) }
+                        } label: {
+                            Label("编辑", systemImage: "slider.horizontal.3")
+                        }
+                        Button {
+                            copyRecipe(from: photo.id)
+                        } label: {
+                            Label("复制配方", systemImage: "doc.on.doc")
+                        }
+                        Button(role: .destructive) {
+                            deleteIDs = [photo.id]
+                            showingDelete = true
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .labGlassInteractive(in: Circle())
+                            .padding(6)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .overlay(alignment: .topLeading) {
-                if selecting {
-                    selectionBadge(index: index, locked: isRecipeSource)
-                        .padding(6)
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if isRecipeSource && !selecting {
-                    selectionBadge(index: nil, locked: true)
-                        .padding(6)
+                if isRecipeSource {
+                    HStack(spacing: 3) {
+                        Image(systemName: "doc.on.doc.fill")
+                            .font(.system(size: 7, weight: .bold))
+                        Text("配方来源")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.white.opacity(0.82))
+                    .padding(.horizontal, 6)
+                    .frame(height: 19)
+                    .background(Color.black.opacity(0.42), in: Capsule())
+                    .overlay {
+                        Capsule().stroke(Color.white.opacity(0.13), lineWidth: 1)
+                    }
+                    .padding(6)
                 }
             }
             .contentShape(shape)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(photo.name)
-            .accessibilityValue(isRecipeSource ? "配方来源，已锁定" : (isSelected ? "已选择" : ""))
-            .contextMenu { tileMenu(photo, isRecipeSource: isRecipeSource) }
+            .accessibilityValue(isRecipeSource ? "配方来源，已锁定"
+                                : (isSelected ? "已选择" : ""))
             .onTapGesture {
                 if selecting {
                     guard !isRecipeSource else { return }
-                    toggleSelection(photo.id)
+                    if isSelected { selected.remove(photo.id) } else { selected.insert(photo.id) }
                 } else {
                     Task { @MainActor in await model.openLibraryPhoto(photo.id) }
                 }
             }
     }
 
-    @ViewBuilder
-    private func selectionBadge(index: Int?, locked: Bool) -> some View {
-        if locked {
-            ZStack {
-                Circle().fill(Color.black.opacity(0.48))
-                Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 1.2)
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(0.86))
-            }
-            .frame(width: 22, height: 22)
-        } else {
-            ZStack {
-                Circle()
-                    .fill(index != nil ? Self.amber : Color.black.opacity(0.53))
-                Circle()
-                    .strokeBorder(index != nil ? Self.amber : Color.white.opacity(0.72), lineWidth: 1.2)
-                if let index {
-                    Text("\(index + 1)")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.black)
-                }
-            }
-            .frame(width: 22, height: 22)
-        }
-    }
-
-    @ViewBuilder
-    private func tileMenu(_ photo: LibraryPhoto, isRecipeSource: Bool) -> some View {
-        Button {
-            Task { @MainActor in await model.openLibraryPhoto(photo.id) }
-        } label: {
-            Label("编辑", systemImage: "slider.horizontal.3")
-        }
-        if !isRecipeSource {
-            Button {
-                enterSelection(including: photo.id)
-            } label: {
-                Label("多选", systemImage: "checklist")
-            }
-        }
-        Button {
-            copyRecipe(from: photo.id)
-        } label: {
-            Label("复制配方", systemImage: "doc.on.doc")
-        }
-        if model.clipboardRecipe != nil, !isRecipeSource {
-            Button {
-                pasteRecipe(to: [photo.id])
-            } label: {
-                Label("粘贴配方", systemImage: "doc.on.clipboard")
-            }
-        }
-        if !isRecipeSource {
-            Button {
-                poster(for: photo.id)
-            } label: {
-                Label("生成 4:5 配方海报", systemImage: "photo.artframe")
-            }
-        }
-        Divider()
-        Button(role: .destructive) {
-            deleteIDs = [photo.id]
-            showingDelete = true
-        } label: {
-            Label("删除", systemImage: "trash")
-        }
-    }
-
     // MARK: - selection
 
-    private func enterSelection(including id: UUID? = nil) {
-        selecting = true
-        selectedOrder = []
-        if let id, id != model.recipeSourcePhotoID {
-            selectedOrder = [id]
-        }
-    }
-
-    private func exitSelection() {
-        selecting = false
-        selectedOrder = []
-    }
-
-    private func toggleSelection(_ id: UUID) {
-        if let index = selectedOrder.firstIndex(of: id) {
-            selectedOrder.remove(at: index)
-        } else {
-            selectedOrder.append(id)
-        }
-    }
-
-    private func toggleSelectAll() {
-        if allSelected {
-            selectedOrder = []
-        } else {
-            selectedOrder = selectableIDs
-        }
-    }
-
-    private var batchDock: some View {
-        HStack(spacing: 0) {
-            dockButton(icon: "camera.filters", label: "批量换卷",
-                       enabled: !validSelected.isEmpty, tint: Self.amber) {
-                batchRecolourSelected()
+    private var selectionBar: some View {
+        VStack(spacing: 11) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(selected.isEmpty ? "选择照片" : "已选 \(selected.count) 张")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.labCream)
+                        .contentTransition(.numericText())
+                    Text(model.clipboardRecipe == nil
+                         ? "长按照片可复制配方"
+                         : "配方来源已灰显锁定")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Color.labCream.opacity(0.40))
+                }
+                Spacer()
+                Button {
+                    selected = selectablePhotoIDs
+                } label: {
+                    Text(selected == selectablePhotoIDs && !selectablePhotoIDs.isEmpty
+                         ? "已全选" : "全选")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.labCream.opacity(0.74))
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(selected == selectablePhotoIDs)
             }
-            dockButton(icon: "square.grid.3x3", label: contactLabel,
-                       enabled: (2...9).contains(validSelected.count), tint: Self.amber) {
-                contactSheetSelected()
-            }
-            dockButton(icon: "square.and.arrow.down", label: "批量导出",
-                       enabled: !validSelected.isEmpty,
-                       tint: Color(red: 0.949, green: 0.949, blue: 0.961)) {
-                batchExportSelected()
-            }
-            dockButton(icon: "trash", label: validSelected.isEmpty ? "删除" : "删除(\(validSelected.count))",
-                       enabled: !validSelected.isEmpty, tint: Self.dangerTint) {
-                deleteIDs = validSelected
-                showingDelete = true
+
+            HStack(spacing: 9) {
+                if selected.count == 1, let id = selected.first {
+                    Button {
+                        copyRecipe(from: id)
+                    } label: {
+                        Label("复制配方", systemImage: "doc.on.doc")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 13)
+                            .frame(height: 46)
+                            .background(Color.white.opacity(0.08), in: Capsule())
+                            .foregroundStyle(Color.labCream.opacity(0.88))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    paste()
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "doc.on.clipboard")
+                        Text(model.clipboardRecipe == nil ? "先复制一个配方" : "粘贴配方")
+                        if let recipe = model.clipboardRecipe {
+                            Text("· \(model.filmName(for: recipe.filmStock))")
+                                .lineLimit(1)
+                                .font(.system(size: 10, weight: .medium))
+                                .opacity(0.62)
+                        }
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(model.clipboardRecipe == nil
+                                ? Color.white.opacity(0.07)
+                                : Color.labRed.opacity(0.28),
+                                in: Capsule())
+                    .overlay {
+                        Capsule()
+                            .stroke(Color.white.opacity(model.clipboardRecipe == nil ? 0.05 : 0.16),
+                                    lineWidth: 1)
+                    }
+                    .foregroundStyle(model.clipboardRecipe == nil ? Color.white.opacity(0.42) : .white)
+                }
+                .buttonStyle(.plain)
+                .disabled(selected.isEmpty || model.clipboardRecipe == nil)
+
+                Menu {
+                    Button {
+                        batchExportSelected()
+                    } label: {
+                        Label("批量导出所选（\(selected.count) 张）", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        batchRecolourSelected()
+                    } label: {
+                        Label("批量换为 \(model.filmStock == StockCatalog.noEffectID ? "原片" : model.filmName(for: model.filmStock))",
+                              systemImage: "film")
+                    }
+                    Divider()
+                    Button {
+                        contactSheetSelected()
+                    } label: {
+                        Label("制作 35mm 接触印样", systemImage: "square.grid.3x3")
+                    }
+                    Button {
+                        posterSelected()
+                    } label: {
+                        Label("生成 4:5 配方海报", systemImage: "photo.artframe")
+                    }
+                    .disabled(selected.count != 1)
+                    Divider()
+                    Button {
+                        _ = model.importRecipeCode(UIPasteboard.general.string)
+                    } label: {
+                        Label("从剪贴板导入配方口令", systemImage: "doc.on.clipboard")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(width: 46, height: 46)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                        .foregroundStyle(Color.labCream.opacity(selected.isEmpty ? 0.35 : 0.85))
+                }
+                .buttonStyle(.plain)
+                .disabled(selected.isEmpty)
+
+                Button {
+                    deleteIDs = selected
+                    showingDelete = true
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(width: 46, height: 46)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                        .foregroundStyle(Color.labCream.opacity(selected.isEmpty ? 0.35 : 0.8))
+                }
+                .buttonStyle(.plain)
+                .disabled(selected.isEmpty)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity)
-        .background(Self.dockBG.opacity(0.93), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(14)
+        .labGlass(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(Self.amber.opacity(0.35), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .stroke(Color.white.opacity(0.09), lineWidth: 1)
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 12)
-    }
-
-    private var contactLabel: String {
-        let count = validSelected.count
-        return (2...9).contains(count) ? "印样(\(count))" : "印样(2-9)"
-    }
-
-    private func dockButton(icon: String, label: String, enabled: Bool, tint: Color,
-                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .regular))
-                Text(label)
-                    .font(.system(size: 10.5, weight: enabled ? .semibold : .regular))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(enabled ? tint : Self.disabledTint)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
+        .shadow(color: .black.opacity(0.36), radius: 26, y: 12)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
 
     private func copyRecipe(from id: UUID) {
-        selectedOrder.removeAll { $0 == id }
+        selected.remove(id)
         model.copyRecipe(from: id)
     }
 
-    private func pasteRecipe(to ids: Set<UUID>) {
-        guard !ids.isEmpty, model.clipboardRecipe != nil else { return }
+    private func paste() {
+        guard !selected.isEmpty, model.clipboardRecipe != nil else { return }
+        let ids = selected.intersection(selectablePhotoIDs)
+        guard !ids.isEmpty else { return }
         Task { @MainActor in
             await model.pasteRecipe(to: ids)
-            exitSelection()
+            selected.removeAll()
+            selecting = false
         }
     }
 
     // MARK: - batch operations
 
     private func batchExportSelected() {
-        let ids = validSelected
+        let ids = selected.intersection(selectablePhotoIDs)
         guard !ids.isEmpty else { return }
-        exitSelection()
         Task { @MainActor in await model.batchExport(ids: ids) }
     }
 
     private func batchRecolourSelected() {
-        let ids = validSelected
+        let ids = selected.intersection(selectablePhotoIDs)
         guard !ids.isEmpty else { return }
         let film = model.filmStock
-        Task { @MainActor in
-            await model.batchChangeFilm(ids: ids, film: film)
-            exitSelection()
-        }
+        Task { @MainActor in await model.batchChangeFilm(ids: ids, film: film) }
     }
 
     private func contactSheetSelected() {
-        let ids = validSelected
-        guard (2...9).contains(ids.count) else { return }
-        exitSelection()
+        let ids = selected.intersection(selectablePhotoIDs)
+        guard !ids.isEmpty else { return }
         Task { @MainActor in await model.makeContactSheet(ids: ids) }
     }
 
-    private func poster(for id: UUID) {
+    private func posterSelected() {
+        guard selected.count == 1, let id = selected.first else { return }
         Task { @MainActor in await model.makeRecipePoster(for: id) }
     }
 
     // MARK: - empty, busy, toast
 
     private var emptyState: some View {
-        VStack(spacing: 6) {
-            Text("还没有照片")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(Color(red: 0.863, green: 0.863, blue: 0.886))
-            Text("返回拍摄，或点击右上角「导入」选择旧照片冲成胶片")
-                .font(.system(size: 12))
-                .foregroundStyle(Color(red: 0.447, green: 0.447, blue: 0.486))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 28)
+        VStack(spacing: 0) {
+            ZStack {
+                Circle()
+                    .fill(Color.labRed.opacity(0.12))
+                    .frame(width: 164, height: 164)
+                    .blur(radius: 30)
+                Circle()
+                    .fill(Color.white.opacity(0.035))
+                    .frame(width: 108, height: 108)
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                    .frame(width: 108, height: 108)
+                Image(systemName: "photo.stack")
+                    .font(.system(size: 38, weight: .light))
+                    .foregroundStyle(Color.labCream.opacity(0.86))
+            }
+            .frame(height: 172)
+
+            VStack(spacing: 8) {
+                Text("把一组照片带进来")
+                    .font(.title2.weight(.semibold))
+                    .tracking(-0.3)
+                    .foregroundStyle(Color.labCream)
+                Text("拍一张，或在相册里挑一组照片。\n点开就是暗房冲洗，返回后留在照片墙。")
+                    .font(.footnote)
+                    .foregroundStyle(Color.labCream.opacity(0.44))
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+            }
+
+            VStack(spacing: 10) {
+                if FilmCameraController.isAvailable {
+                    Button {
+                        showingCamera = true
+                    } label: {
+                        Label("拍一张照片", systemImage: "camera.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
+                            .foregroundStyle(.white)
+                            .labGlassTint(Color.labRed.opacity(0.30), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                PhotosPicker(selection: $pickerItems,
+                             maxSelectionCount: 100,
+                             matching: .images) {
+                    Label("从相册添加照片", systemImage: "photo.on.rectangle.angled")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.labCream.opacity(0.86))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .labGlassInteractive(in: Capsule())
+                }
+                .tint(Color.labCream)
+
+                Button {
+                    showingFileImporter = true
+                } label: {
+                    Label("从文件导入 RAW / JPEG", systemImage: "folder.badge.plus")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.labCream.opacity(0.82))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .labGlassInteractive(in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .frame(maxWidth: 310)
+            .padding(.top, 28)
+
+            Text("支持 Sony ARW · DNG · JPEG · HEIC")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(Color.labCream.opacity(0.28))
+                .padding(.top, 14)
         }
+        .padding(.top, 20)
+        .frame(minHeight: 500)
         .frame(maxWidth: .infinity)
-        .padding(.top, 220)
     }
 
     private func busyOverlay(_ text: String) -> some View {
@@ -680,6 +927,6 @@ struct PhotoLibraryView: View {
             .frame(minHeight: 40)
             .labGlass(in: Capsule())
             .shadow(color: .black.opacity(0.32), radius: 20, y: 8)
-            .allowsHitTesting(false)
+        .allowsHitTesting(false)
     }
 }
