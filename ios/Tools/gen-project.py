@@ -247,7 +247,7 @@ def build() -> str:
     # Keep engine-assets.bin as one root-level bundle resource. A top-level
     # `Resources/` directory makes CoreFoundation classify a shallow iOS app
     # as a deep macOS-style bundle and look for Info.plist in the wrong place.
-    is_res = lambda q: q.suffix in (".xcassets", ".png") or q.name == "engine-assets.bin"
+    is_res = lambda q: q.suffix in (".xcassets", ".png") or q.name in ("engine-assets.bin", "style-luts.bin")
     app_sources = phase("PBXSourcesBuildPhase", app_files + engine_files, is_src, "app-sources")
     app_resources = phase("PBXResourcesBuildPhase", app_files, is_res, "app-resources")
     app_frameworks = phase("PBXFrameworksBuildPhase", [], lambda q: False, "app-frameworks")

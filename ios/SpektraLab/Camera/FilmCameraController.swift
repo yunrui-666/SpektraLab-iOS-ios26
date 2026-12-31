@@ -16,6 +16,7 @@ import CoreVideo
 import Foundation
 import ImageIO
 import UIKit
+import UniformTypeIdentifiers
 
 /// One frame taken by the in-app camera, ready to be filed on the wall.
 struct FilmShot: Identifiable, Equatable {
@@ -54,6 +55,51 @@ enum DoubleExposureMode: String, CaseIterable, Identifiable, Sendable {
         let all = Self.allCases
         let index = all.firstIndex(of: self) ?? 0
         return all[(index + 1) % all.count]
+    }
+}
+
+/// The six shutter signatures of TRED's mechanical shutter.
+enum ShutterSoundProfile: String, CaseIterable, Identifiable, Sendable {
+    case leicaM, slrFm2, mediumFormat, compactGR, retroCCD, silent
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .leicaM: return "旁轴布帘"
+        case .slrFm2: return "经典单反"
+        case .mediumFormat: return "中画幅镜间"
+        case .compactGR: return "口袋街拍"
+        case .retroCCD: return "复古卡片"
+        case .silent: return "静音"
+        }
+    }
+
+    /// System sound id played for this profile; nil means silent.
+    var soundID: SystemSoundID? {
+        switch self {
+        case .leicaM: return 1108
+        case .slrFm2: return 1107
+        case .mediumFormat: return 1106
+        case .compactGR: return 1105
+        case .retroCCD: return 1103
+        case .silent: return nil
+        }
+    }
+}
+
+/// Photo / Live Photo / video capture.
+enum CameraCaptureMode: String, CaseIterable, Identifiable, Sendable {
+    case photo, live, video
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .photo: return "照片"
+        case .live: return "实况"
+        case .video: return "视频"
+        }
     }
 }
 
@@ -124,11 +170,32 @@ final class FilmCameraController: NSObject, ObservableObject {
     @Published private(set) var tintTone: Double = 0
     /// The finished frame, consumed and cleared by the camera screen.
     @Published var shot: FilmShot?
+    /// Shutter sound profile (six signatures).
+    @Published var shutterSound: ShutterSoundProfile = .leicaM
+    /// Still / Live Photo / video capture.
+    @Published private(set) var captureMode: CameraCaptureMode = .photo
+    @Published private(set) var livePhotoSupported = false
+    @Published private(set) var rawSupported = false
+    @Published private(set) var rawEnabled = false
+    @Published private(set) var isRecording = false
+    @Published private(set) var recordingSeconds = 0
+    /// The custom LUT style overriding the film preview, when set.
+    @Published private(set) var selectedStyleID: String?
+    /// Transient status line shown by the camera screen.
+    @Published var notice: String?
 
     /// The first frame of a double exposure, waiting for the second.
     private var pendingExposure: Data?
     /// White balance gains currently applied to the viewfinder and captures.
     private var whiteBalanceGains = SIMD3<Float>(1, 1, 1)
+
+    private let movieOutput = AVCaptureMovieFileOutput()
+    private var movieAttached = false
+    private var recordTimer: Task<Void, Never>?
+    private var noticeTask: Task<Void, Never>?
+    private var livePhotoData: Data?
+    private var liveMovieURL: URL?
+    private var liveCaptureActive = false
 
     /// The viewfinder's Metal renderer. Kept nonisolated so the capture queue
     /// can hand it frames; all state inside it is behind a lock.
@@ -252,6 +319,14 @@ final class FilmCameraController: NSObject, ObservableObject {
             session.addOutput(videoOutput)
             outputsAttached = true
         }
+
+        if photoOutput.isLivePhotoCaptureSupported {
+            photoOutput.isLivePhotoCaptureEnabled = true
+            livePhotoSupported = true
+        } else {
+            livePhotoSupported = false
+        }
+        rawSupported = !photoOutput.availableRawPhotoPixelFormatTypes.isEmpty
 
         configureZoomStops(for: device)
         hasFlash = device.hasFlash
@@ -401,6 +476,7 @@ final class FilmCameraController: NSObject, ObservableObject {
     /// here (a few milliseconds) so the viewfinder changes immediately; the
     /// screen replaces it with the engine-baked cube as soon as it is ready.
     func setPreviewFilm(_ stock: Stock?) {
+        guard selectedStyleID == nil else { return }
         guard let stock else {
             renderer.updateLUT(cube: nil, size: FilmLookTable.dimension)
             return
@@ -411,7 +487,162 @@ final class FilmCameraController: NSObject, ObservableObject {
     /// Replace the viewfinder LUT with a cube baked by the real engine
     /// (`PreviewLUTBaker`), so the preview matches the darkroom's print.
     func setBakedPreview(cube: [Float16], dimension: Int) {
+        guard selectedStyleID == nil else { return }
         renderer.updateLUT(cube: cube, size: dimension)
+    }
+
+    // MARK: - custom LUT style
+
+    /// Point the viewfinder at one of the 22 custom looks (nil returns to the
+    /// selected film; the screen re-applies its preview LUT afterwards).
+    func setStyleLUT(_ id: String?) {
+        selectedStyleID = id
+        guard let id, let cube = StyleLUTLibrary.shared.halfCubeRGBA(for: id) else { return }
+        renderer.updateLUT(cube: cube.data, size: cube.size)
+        if !previewLUTEnabled {
+            previewLUTEnabled = true
+            renderer.setLUTEnabled(true)
+        }
+    }
+
+    // MARK: - capture modes, shutter sound, RAW
+
+    func cycleShutterSound() {
+        let all = ShutterSoundProfile.allCases
+        let index = all.firstIndex(of: shutterSound) ?? 0
+        shutterSound = all[(index + 1) % all.count]
+    }
+
+    func setCaptureMode(_ mode: CameraCaptureMode) {
+        guard mode != captureMode, !isCapturing, !isRecording, countdown == 0 else { return }
+        if mode == .live && !photoOutput.isLivePhotoCaptureSupported {
+            flashNotice("这台设备不支持实况照片")
+            return
+        }
+        captureMode = mode
+        if mode == .video {
+            enableVideoSession()
+        } else {
+            disableVideoSession()
+        }
+    }
+
+    func toggleRAW() {
+        guard rawSupported else {
+            flashNotice("这台设备不支持 RAW 拍摄")
+            return
+        }
+        rawEnabled.toggle()
+        flashNotice(rawEnabled ? "RAW（DNG）已开启" : "RAW 已关闭")
+    }
+
+    private func enableVideoSession() {
+        session.beginConfiguration()
+        if photoOutput.isLivePhotoCaptureSupported {
+            photoOutput.isLivePhotoCaptureEnabled = false
+        }
+        if session.canSetSessionPreset(.hd4K3840x2160) {
+            session.sessionPreset = .hd4K3840x2160
+        } else if session.canSetSessionPreset(.high) {
+            session.sessionPreset = .high
+        }
+        if !movieAttached, session.canAddOutput(movieOutput) {
+            session.addOutput(movieOutput)
+            movieAttached = true
+        }
+        session.commitConfiguration()
+        configureHighFrameRate()
+        applyConnectionOrientation()
+        applyMovieOrientation()
+    }
+
+    private func disableVideoSession() {
+        if movieOutput.isRecording { movieOutput.stopRecording() }
+        session.beginConfiguration()
+        if movieAttached {
+            session.removeOutput(movieOutput)
+            movieAttached = false
+        }
+        if session.canSetSessionPreset(.photo) { session.sessionPreset = .photo }
+        if photoOutput.isLivePhotoCaptureSupported {
+            photoOutput.isLivePhotoCaptureEnabled = true
+        }
+        session.commitConfiguration()
+        if let device {
+            try? device.lockForConfiguration()
+            device.activeVideoMinFrameDuration = .invalid
+            device.activeVideoMaxFrameDuration = .invalid
+            device.unlockForConfiguration()
+        }
+        applyConnectionOrientation()
+    }
+
+    private func configureHighFrameRate() {
+        guard let device else { return }
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            return
+        }
+        defer { device.unlockForConfiguration() }
+        if let format = device.formats.first(where: { candidate in
+            let dims = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription)
+            let supports60 = candidate.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 60 }
+            return dims.width >= 3840 && dims.height >= 2160 && supports60
+        }) {
+            device.activeFormat = format
+            let duration = CMTime(value: 1, timescale: 60)
+            device.activeVideoMinFrameDuration = duration
+            device.activeVideoMaxFrameDuration = duration
+        }
+    }
+
+    private func applyMovieOrientation() {
+        guard let connection = movieOutput.connection(with: .video) else { return }
+        if connection.isVideoRotationAngleSupported(90) {
+            connection.videoRotationAngle = 90
+        }
+        if connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = facing == .front
+        }
+    }
+
+    func toggleRecording() {
+        guard captureMode == .video else { return }
+        if movieOutput.isRecording {
+            movieOutput.stopRecording()
+            return
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("OnePhoto-\(UUID().uuidString).mov")
+        movieOutput.startRecording(to: url, recordingDelegate: self)
+        isRecording = true
+        recordingSeconds = 0
+        recordTimer?.cancel()
+        recordTimer = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                self?.recordingSeconds += 1
+            }
+        }
+        if let sound = shutterSound.soundID { AudioServicesPlaySystemSound(sound) }
+    }
+
+    var recordingTimeLabel: String {
+        String(format: "%02d:%02d", recordingSeconds / 60, recordingSeconds % 60)
+    }
+
+    /// Auto-dismissing status line for the camera screen.
+    private func flashNotice(_ text: String) {
+        notice = text
+        noticeTask?.cancel()
+        noticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.notice = nil
+        }
     }
 
     func togglePreviewLUT() {
@@ -520,6 +751,10 @@ final class FilmCameraController: NSObject, ObservableObject {
 
     func flip() {
         guard configured, !isCapturing, countdown == 0 else { return }
+        guard captureMode != .video else {
+            flashNotice("视频模式下暂不支持切换镜头")
+            return
+        }
         guard configure(position: facing == .back ? .front : .back) else { return }
         applyDefaultZoom()
     }
@@ -652,6 +887,11 @@ final class FilmCameraController: NSObject, ObservableObject {
     // MARK: - shutter
 
     func shutterPressed() {
+        if captureMode == .video {
+            guard isReady, errorMessage == nil, countdown == 0 else { return }
+            toggleRecording()
+            return
+        }
         guard isReady, !isCapturing, countdown == 0, errorMessage == nil else { return }
         if timerSeconds > 0 {
             beginCountdown(from: timerSeconds)
@@ -686,8 +926,31 @@ final class FilmCameraController: NSObject, ObservableObject {
     private func capture() {
         guard !isCapturing else { return }
         isCapturing = true
-        // Mechanical shutter click (the system camera sound).
-        AudioServicesPlaySystemSound(1108)
+        // Shutter signature (TRED's six profiles; silent skips playback).
+        if let sound = shutterSound.soundID {
+            AudioServicesPlaySystemSound(sound)
+        }
+
+        // RAW (DNG) path: the bracket goes straight to the system library.
+        if rawEnabled, captureMode == .photo,
+           let rawFormat = photoOutput.availableRawPhotoPixelFormatTypes.first.map({ ($0 as NSNumber).uint32Value }) {
+            let settings = AVCapturePhotoSettings(rawPixelFormatType: rawFormat)
+            if hasFlash {
+                let mode: AVCaptureDevice.FlashMode
+                switch flash {
+                case .off: mode = .off
+                case .auto: mode = .auto
+                case .on: mode = .on
+                }
+                if photoOutput.supportedFlashModes.contains(mode) {
+                    settings.flashMode = mode
+                }
+            }
+            settings.photoQualityPrioritization = .quality
+            photoOutput.capturePhoto(with: settings, delegate: self)
+            return
+        }
+
         let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
         if hasFlash {
             let mode: AVCaptureDevice.FlashMode
@@ -701,7 +964,66 @@ final class FilmCameraController: NSObject, ObservableObject {
             }
         }
         settings.photoQualityPrioritization = .quality
+        liveCaptureActive = false
+        if captureMode == .live && photoOutput.isLivePhotoCaptureSupported {
+            let movieURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("Live-\(UUID().uuidString).mov")
+            settings.livePhotoMovieFileURL = movieURL
+            livePhotoData = nil
+            liveMovieURL = nil
+            liveCaptureActive = true
+        }
         photoOutput.capturePhoto(with: settings, delegate: self)
+    }
+
+    // MARK: - Live Photo pairing
+
+    private func handleLivePhoto(data: Data) {
+        livePhotoData = data
+        finishLivePhotoIfReady()
+    }
+
+    private func finishLivePhotoIfReady(forceFail: Bool = false) {
+        guard liveCaptureActive else { return }
+        if forceFail {
+            liveCaptureActive = false
+            livePhotoData = nil
+            liveMovieURL = nil
+            isCapturing = false
+            flashNotice("实况照片拍摄失败")
+            return
+        }
+        guard let photo = livePhotoData, let movie = liveMovieURL else { return }
+        liveCaptureActive = false
+        livePhotoData = nil
+        liveMovieURL = nil
+        isCapturing = false
+        Task { @MainActor [weak self] in
+            do {
+                try await PhotoLibrary.saveLivePhoto(photo: photo, video: movie)
+                self?.flashNotice("实况照片已保存到相册")
+            } catch {
+                self?.flashNotice("实况保存失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    fileprivate func finishRecording(url: URL, errorMessage: String?) {
+        isRecording = false
+        recordTimer?.cancel()
+        recordTimer = nil
+        if let errorMessage {
+            flashNotice("录像失败：\(errorMessage)")
+            return
+        }
+        Task { @MainActor [weak self] in
+            do {
+                try await PhotoLibrary.saveVideo(at: url)
+                self?.flashNotice("视频已保存到相册")
+            } catch {
+                self?.flashNotice("视频保存失败：\(error.localizedDescription)")
+            }
+        }
     }
 }
 
@@ -715,7 +1037,26 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
             let message = error.localizedDescription
             Task { @MainActor [weak self] in
                 self?.isCapturing = false
+                self?.liveCaptureActive = false
                 self?.errorMessage = "拍摄失败：\(message)"
+            }
+            return
+        }
+        if photo.isRawPhoto {
+            let raw = photo.fileDataRepresentation()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isCapturing = false
+                guard let raw else {
+                    self.flashNotice("RAW 拍摄失败")
+                    return
+                }
+                do {
+                    try await PhotoLibrary.saveData(raw, uti: UTType.dng.identifier)
+                    self.flashNotice("RAW（DNG）已保存到相册")
+                } catch {
+                    self.flashNotice("RAW 保存失败：\(error.localizedDescription)")
+                }
             }
             return
         }
@@ -728,22 +1069,33 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
+            if self.liveCaptureActive {
+                self.handleLivePhoto(data: data)
+                return
+            }
             let upright = Self.uprightJPEG(from: data)
             let exposed = Self.applyingWhiteBalance(upright, gains: self.whiteBalanceGains)
+            let styled: Data
+            if let styleID = self.selectedStyleID,
+               let graded = StyleLUTLibrary.shared.applyLUT(to: exposed, styleID: styleID) {
+                styled = graded
+            } else {
+                styled = exposed
+            }
             self.isCapturing = false
             if self.doubleExposureEnabled {
                 if let first = self.pendingExposure {
-                    let blended = Self.blend(first: first, second: exposed,
+                    let blended = Self.blend(first: first, second: styled,
                                              mode: self.doubleExposureMode)
                     self.pendingExposure = nil
                     self.pendingExposureImage = nil
-                    self.shot = FilmShot(data: blended ?? exposed)
+                    self.shot = FilmShot(data: blended ?? styled)
                 } else {
-                    self.pendingExposure = exposed
-                    self.pendingExposureImage = UIImage(data: exposed)
+                    self.pendingExposure = styled
+                    self.pendingExposureImage = UIImage(data: styled)
                 }
             } else {
-                self.shot = FilmShot(data: exposed)
+                self.shot = FilmShot(data: styled)
             }
         }
     }
@@ -788,5 +1140,42 @@ extension FilmCameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
                                    from connection: AVCaptureConnection) {
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         renderer.submit(pixelBuffer: buffer)
+    }
+}
+
+// MARK: - Live Photo movie pairing
+
+extension FilmCameraController {
+    nonisolated func photoOutput(_ output: AVCapturePhotoOutput,
+                                 didFinishProcessingLivePhotoToMovieFileAt outputFileURL: URL,
+                                 duration: CMTime,
+                                 photoDisplayTime: CMTime,
+                                 resolvedSettings: AVCaptureResolvedPhotoSettings,
+                                 error: Error?) {
+        let failed = error != nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if failed {
+                self.liveMovieURL = nil
+                self.finishLivePhotoIfReady(forceFail: true)
+            } else {
+                self.liveMovieURL = outputFileURL
+                self.finishLivePhotoIfReady()
+            }
+        }
+    }
+}
+
+// MARK: - 4K video recording
+
+extension FilmCameraController: AVCaptureFileOutputRecordingDelegate {
+    nonisolated func fileOutput(_ output: AVCaptureFileOutput,
+                                didFinishRecordingTo outputFileURL: URL,
+                                from connections: [AVCaptureConnection],
+                                error: Error?) {
+        let message = error?.localizedDescription
+        Task { @MainActor [weak self] in
+            self?.finishRecording(url: outputFileURL, errorMessage: message)
+        }
     }
 }

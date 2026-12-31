@@ -24,6 +24,7 @@ struct FilmCameraScreen: View {
     @State private var previewCalibrating = false
     @State private var splitFraction: CGFloat = 0.5
     @State private var showWhiteBalance = false
+    @State private var showingStyleSheet = false
 
     private struct FocusReticle: Equatable {
         let id: UUID
@@ -89,6 +90,10 @@ struct FilmCameraScreen: View {
                     countdownBadge
                         .padding(.bottom, 18)
                 }
+                if camera.isRecording {
+                    recordingBadge
+                        .padding(.bottom, 14)
+                }
                 bottomDeck
             }
             .zIndex(5)
@@ -109,7 +114,24 @@ struct FilmCameraScreen: View {
                 busyCard(busy)
                     .zIndex(10)
             }
+            if let notice = camera.notice {
+                Text(notice)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.labCream)
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .background(Color.black.opacity(0.66), in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 68)
+                    .transition(.opacity)
+                    .zIndex(9)
+                    .allowsHitTesting(false)
+            }
         }
+        .animation(.easeOut(duration: 0.2), value: camera.notice)
         .preferredColorScheme(.dark)
         .statusBarHidden(true)
         .task {
@@ -133,7 +155,10 @@ struct FilmCameraScreen: View {
         .onChange(of: camera.shot) { _, shot in
             guard let shot else { return }
             camera.shot = nil
-            let film = selectedFilm
+            // A custom LUT style is already baked into the frame: hand it to
+            // the wall as shot (no effect) so the darkroom does not grade it
+            // through a film stock a second time.
+            let film = camera.selectedStyleID == nil ? selectedFilm : StockCatalog.noEffectID
             closeCamera()
             Task { @MainActor in
                 await model.importCapturedPhoto(data: shot.data, filmStock: film)
@@ -141,6 +166,17 @@ struct FilmCameraScreen: View {
         }
         .onChange(of: camera.splitCompare) { _, on in
             if on { camera.setSplitFraction(splitFraction) }
+        }
+        .sheet(isPresented: $showingStyleSheet) {
+            StyleLUTSheet(selectedID: camera.selectedStyleID) { id in
+                showingStyleSheet = false
+                if let id {
+                    camera.setStyleLUT(id)
+                } else {
+                    camera.setStyleLUT(nil)
+                    applyPreviewFilm(selectedFilm)
+                }
+            }
         }
     }
 
@@ -159,6 +195,7 @@ struct FilmCameraScreen: View {
         bakeTask?.cancel()
         bakeTask = nil
         previewCalibrating = false
+        camera.setStyleLUT(nil)
         guard let stock = model.films.first(where: { $0.id == id }) else {
             camera.setPreviewFilm(nil)
             return
@@ -365,22 +402,107 @@ struct FilmCameraScreen: View {
 
     private var bottomDeck: some View {
         VStack(spacing: 8) {
-            if camera.doubleExposureEnabled {
-                doubleExposureBar
-            }
-            toolsRow
-            if camera.lensStops.count > 1 {
-                lensPicker
-            }
-            if showWhiteBalance {
-                whiteBalancePanel
+            modeBar
+            if camera.captureMode != .video {
+                if camera.doubleExposureEnabled {
+                    doubleExposureBar
+                }
+                toolsRow
+                if camera.lensStops.count > 1 {
+                    lensPicker
+                }
+                if showWhiteBalance {
+                    whiteBalancePanel
+                } else {
+                    filmStrip
+                }
             } else {
-                filmStrip
+                videoInfoBar
             }
             shutterRow
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 14)
+    }
+
+    // MARK: - capture mode
+
+    private var modeBar: some View {
+        HStack(spacing: 4) {
+            ForEach(CameraCaptureMode.allCases) { mode in
+                Button {
+                    camera.setCaptureMode(mode)
+                } label: {
+                    Text(mode.title)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(camera.captureMode == mode ? Color.labInk
+                                                                    : Color.labCream.opacity(0.85))
+                        .padding(.horizontal, 16)
+                        .frame(height: 28)
+                        .background(camera.captureMode == mode ? Color.labCream : Color.clear,
+                                    in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(mode.title)
+            }
+        }
+        .padding(4)
+        .background(Color.black.opacity(0.42), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+        }
+    }
+
+    private var videoInfoBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "4k.tv")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.labRed)
+            Text(camera.isRecording ? "正在录制 4K · \(camera.recordingTimeLabel)"
+                                    : "4K 60fps 视频 · HEVC")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.labCream)
+            Spacer(minLength: 0)
+            Button {
+                camera.cycleShutterSound()
+            } label: {
+                Text("快门·\(camera.shutterSound.title)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.labCream.opacity(0.9))
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .background(Color.black.opacity(0.46),
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.15), lineWidth: 1)
+        }
+    }
+
+    private var recordingBadge: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(Color.labRed)
+                .frame(width: 10, height: 10)
+            Text(camera.recordingTimeLabel)
+                .font(.system(size: 18, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 40)
+        .background(Color.black.opacity(0.55), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(Color.white.opacity(0.2), lineWidth: 1)
+        }
+        .accessibilityLabel("正在录制 \(camera.recordingTimeLabel)")
     }
 
     // MARK: - tool strip
@@ -409,9 +531,27 @@ struct FilmCameraScreen: View {
                 toolPill(title: "预览", active: camera.previewLUTEnabled) {
                     camera.togglePreviewLUT()
                 }
+                toolPill(title: styleLabel, active: camera.selectedStyleID != nil) {
+                    showingStyleSheet = true
+                }
+                toolPill(title: camera.rawEnabled ? "RAW 开" : "RAW", active: camera.rawEnabled) {
+                    camera.toggleRAW()
+                }
+                toolPill(title: "快门·\(camera.shutterSound.title)",
+                         active: camera.shutterSound != .leicaM) {
+                    camera.cycleShutterSound()
+                }
             }
             .padding(.horizontal, 2)
         }
+    }
+
+    private var styleLabel: String {
+        guard let id = camera.selectedStyleID,
+              let style = StyleLUTLibrary.shared.styles.first(where: { $0.id == id }) else {
+            return "风格"
+        }
+        return style.shortTag
     }
 
     private func toolPill(title: String, active: Bool,
@@ -773,16 +913,26 @@ struct FilmCameraScreen: View {
                     Circle()
                         .strokeBorder(Color.white.opacity(0.92), lineWidth: 4)
                         .frame(width: 80, height: 80)
-                    Circle()
-                        .fill(camera.isCapturing ? Color.labRed.opacity(0.9) : Color.white)
-                        .frame(width: 64, height: 64)
-                        .scaleEffect(camera.isCapturing ? 0.84 : 1)
+                    if camera.captureMode == .video {
+                        RoundedRectangle(cornerRadius: camera.isRecording ? 9 : 33, style: .continuous)
+                            .fill(Color.labRed)
+                            .frame(width: camera.isRecording ? 30 : 64,
+                                   height: camera.isRecording ? 30 : 64)
+                            .animation(.easeOut(duration: 0.16), value: camera.isRecording)
+                    } else {
+                        Circle()
+                            .fill(camera.isCapturing ? Color.labRed.opacity(0.9) : Color.white)
+                            .frame(width: 64, height: 64)
+                            .scaleEffect(camera.isCapturing ? 0.84 : 1)
+                    }
                 }
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .disabled(camera.isCapturing || camera.countdown > 0 || camera.errorMessage != nil)
-            .accessibilityLabel("快门")
+            .disabled((camera.captureMode != .video && (camera.isCapturing || camera.countdown > 0))
+                      || camera.errorMessage != nil)
+            .accessibilityLabel(camera.captureMode == .video
+                                ? (camera.isRecording ? "停止录像" : "开始录像") : "快门")
 
             Spacer()
 

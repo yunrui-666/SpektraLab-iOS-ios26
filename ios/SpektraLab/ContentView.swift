@@ -344,6 +344,14 @@ struct EditorView: View {
                 emptyState
             }
 
+            if model.renderedTexture != nil && model.hasFrameFinish {
+                FilmFramePreview(style: model.filmRebateStyle,
+                                 whiteBorder: model.galleryWhiteBorder,
+                                 plaque: model.exifPlaqueEnabled,
+                                 filmName: model.currentFilmName)
+                    .allowsHitTesting(false)
+            }
+
             if model.renderedTexture != nil {
                 VStack {
                     Spacer()
@@ -924,6 +932,7 @@ struct FilmEffectsSheet: View {
 
                     borderSection
                     dateSection
+                    rebateSection
                 }
                 .padding(16)
             }
@@ -1003,6 +1012,69 @@ struct FilmEffectsSheet: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+        }
+        .effectCard()
+    }
+
+    private var rebateSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("风格片边与白框", systemImage: "rectangle.inset.filled")
+                .font(.subheadline.weight(.semibold))
+
+            Text("导出时叠加的 13 款胶片黑边（源自 TRED-FilmCamera 的 1:1 片边库），以及画廊白框与 EXIF 铭牌。与上面的引擎物理片边相互独立，可单独使用。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(FilmRebateStyle.allCases) { style in
+                        let selected = model.filmRebateStyle == style
+                        Button {
+                            model.setFilmRebateStyle(style)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(style.shortLabel)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(selected ? Color.labCream : Color.secondary)
+                                Text(style == .off ? "无边框" : style.detail)
+                                    .font(.system(size: 8, weight: .medium))
+                                    .foregroundStyle(selected ? Color.labRed : Color.secondary.opacity(0.55))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 40)
+                            .background(selected ? Color.labRed.opacity(0.14) : Color.white.opacity(0.045),
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .stroke(selected ? Color.labRed.opacity(0.6) : Color.white.opacity(0.08),
+                                            lineWidth: 1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(style.label)
+                    }
+                }
+            }
+
+            Toggle(isOn: Binding(get: { model.galleryWhiteBorder },
+                                 set: { model.setGalleryWhiteBorder($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("画廊白框").font(.footnote.weight(.medium))
+                    Text("白色留边，适合装框展示").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color.labRed)
+
+            Toggle(isOn: Binding(get: { model.exifPlaqueEnabled },
+                                 set: { model.setExifPlaqueEnabled($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("EXIF 铭牌").font(.footnote.weight(.medium))
+                    Text("白框下方印上胶片、相纸、拍摄数据与日期").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color.labRed)
         }
         .effectCard()
     }

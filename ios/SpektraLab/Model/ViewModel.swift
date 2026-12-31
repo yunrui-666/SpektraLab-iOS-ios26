@@ -74,6 +74,12 @@ final class ViewModel: ObservableObject {
     @Published private(set) var dateStampDate = Date()
     @Published private(set) var shootingDataText = "1/125  F2.8  ISO 400  50mm"
 
+    /// The post-process frame style (TRED's 13 rebate looks) and its two
+    /// companions: the gallery white frame and the EXIF plaque under it.
+    @Published private(set) var filmRebateStyle: FilmRebateStyle = .off
+    @Published private(set) var galleryWhiteBorder = false
+    @Published private(set) var exifPlaqueEnabled = false
+
     /// The catalogue, read at launch.
     @Published private(set) var catalog = StockCatalog(films: [], papers: [], slides: [])
 
@@ -982,6 +988,28 @@ final class ViewModel: ObservableObject {
         scheduleEffectRender()
     }
 
+    // MARK: - frame finish (rebate / white frame / EXIF plaque)
+
+    func setFilmRebateStyle(_ style: FilmRebateStyle) {
+        guard filmRebateStyle != style else { return }
+        filmRebateStyle = style
+    }
+
+    func setGalleryWhiteBorder(_ enabled: Bool) {
+        guard galleryWhiteBorder != enabled else { return }
+        galleryWhiteBorder = enabled
+    }
+
+    func setExifPlaqueEnabled(_ enabled: Bool) {
+        guard exifPlaqueEnabled != enabled else { return }
+        exifPlaqueEnabled = enabled
+    }
+
+    /// Whether the export should composite a frame finish around the print.
+    var hasFrameFinish: Bool {
+        filmRebateStyle != .off || galleryWhiteBorder || exifPlaqueEnabled
+    }
+
     private func scheduleEffectRender() {
         guard frame != nil else { return }
         paramsDirty = true
@@ -1223,8 +1251,14 @@ final class ViewModel: ObservableObject {
             // second-long part after a 24 MP render and does not need the main
             // actor. No UIImage and no full-size JPEG Data are created.
             let cgImage = bitmap.cgImage
+            let finish = frameFinishSnapshot()
             let jpegURL = try await Task.detached(priority: .userInitiated) {
-                try Self.writeJPEG(from: cgImage)
+                let framed = FilmRebateRenderer.compose(
+                    image: cgImage, style: finish.style,
+                    whiteBorder: finish.white, exifPlaque: finish.plaque,
+                    filmName: finish.film, paperName: finish.paper,
+                    shootingData: finish.data, date: finish.date)
+                return try Self.writeJPEG(from: framed)
             }.value
             try await PhotoLibrary.saveJPEG(at: jpegURL)
 
@@ -1234,6 +1268,14 @@ final class ViewModel: ObservableObject {
             state = .failed(error.localizedDescription)
             statusText = "导出失败"
         }
+    }
+
+    /// Snapshot of the frame-finish settings, taken on the main actor so the
+    /// detached JPEG task can composite without touching the model.
+    private func frameFinishSnapshot() -> (style: FilmRebateStyle, white: Bool, plaque: Bool,
+                                          film: String, paper: String, data: String, date: Date) {
+        (filmRebateStyle, galleryWhiteBorder, exifPlaqueEnabled,
+         currentFilmName, currentPaperName, shootingDataText, dateStampDate)
     }
 
     // MARK: - no-effect (raw photograph) preview & export
@@ -1270,8 +1312,14 @@ final class ViewModel: ObservableObject {
                 CGImageBox(image: Self.originalCGImage(data: data, maxLongEdge: nil))
             }.value
             guard let cgImage = boxed.image else { throw ExportError.encodingFailed }
+            let finish = frameFinishSnapshot()
             let jpegURL = try await Task.detached(priority: .userInitiated) {
-                try Self.writeJPEG(from: cgImage)
+                let framed = FilmRebateRenderer.compose(
+                    image: cgImage, style: finish.style,
+                    whiteBorder: finish.white, exifPlaque: finish.plaque,
+                    filmName: finish.film, paperName: finish.paper,
+                    shootingData: finish.data, date: finish.date)
+                return try Self.writeJPEG(from: framed)
             }.value
             try await PhotoLibrary.saveJPEG(at: jpegURL)
             statusText = String(format: "已导出原始照片 %d×%d 到相册", cgImage.width, cgImage.height)
