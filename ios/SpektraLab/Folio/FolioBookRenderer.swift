@@ -399,6 +399,10 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
     private var textures: [ObjectIdentifier: MTLTexture] = [:]
     private var lastSig: String = ""
 
+    /// Human-readable reason when shader compilation or texture creation failed.
+    static private(set) var lastError: String?
+    private(set) var failure: String?
+
     /// Set by the studio; consumed on the next draw.
     var state: FolioRenderState?
 
@@ -412,7 +416,10 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
             try buildPipelines()
             try buildTargets()
         } catch {
-            NSLog("FolioBookRenderer init failed: \(error)")
+            let msg = "\(error)"
+            failure = msg
+            FolioBookRenderer.lastError = msg
+            NSLog("FolioBookRenderer init failed: \(msg)")
             return nil
         }
     }
@@ -497,7 +504,9 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
 
     // MARK: MTKViewDelegate
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        view.setNeedsDisplay()
+    }
 
     func draw(in view: MTKView) {
         guard let state = state,
@@ -624,6 +633,8 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
 final class FolioStage {
     let view: MTKView
     let renderer: FolioBookRenderer?
+    private(set) var lastState: FolioRenderState?
+    private var retryTask: Task<Void, Never>?
 
     init() {
         let dev = MTLCreateSystemDefaultDevice()
@@ -642,12 +653,34 @@ final class FolioStage {
         mtk.autoResizeDrawable = true
         mtk.isOpaque = true
         mtk.backgroundColor = UIColor(red: 0.12, green: 0.12, blue: 0.13, alpha: 1)
-        mtk.contentMode = .scaleAspectFill
+    }
+
+    /// Set when the Metal renderer could not start; shown over the stage.
+    var errorText: String? {
+        if MTLCreateSystemDefaultDevice() == nil { return "此设备不支持 Metal" }
+        if let f = renderer?.failure ?? FolioBookRenderer.lastError { return "渲染器初始化失败：\(f)" }
+        if renderer == nil { return "渲染器初始化失败" }
+        return nil
     }
 
     func present(_ state: FolioRenderState) {
+        lastState = state
         renderer?.state = state
         view.setNeedsDisplay()
+        scheduleRetry()
+    }
+
+    /// The first draw can be requested before the view has been laid out (bounds
+    /// still zero, or not yet in a window); redraw a couple of times afterwards.
+    private func scheduleRetry() {
+        retryTask?.cancel()
+        retryTask = Task { @MainActor [weak self] in
+            for delay in [80, 220, 520] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                if Task.isCancelled { return }
+                self?.view.setNeedsDisplay()
+            }
+        }
     }
 }
 
@@ -657,5 +690,8 @@ struct FolioBookCanvas: UIViewRepresentable {
     let stage: FolioStage
 
     func makeUIView(context: Context) -> MTKView { stage.view }
-    func updateUIView(_ uiView: MTKView, context: Context) {}
+
+    func updateUIView(_ uiView: MTKView, context: Context) {
+        uiView.setNeedsDisplay()
+    }
 }

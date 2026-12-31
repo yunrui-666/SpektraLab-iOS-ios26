@@ -33,6 +33,11 @@ struct BinderyScreen: View {
     @EnvironmentObject private var model: ViewModel
     @Environment(\.dismiss) private var dismiss
 
+    init(sourceIDs: [UUID], initialMode: Mode = .frames) {
+        self.sourceIDs = sourceIDs
+        _mode = State(initialValue: initialMode)
+    }
+
     enum Mode: String, CaseIterable, Identifiable {
         case frames, collage, book
 

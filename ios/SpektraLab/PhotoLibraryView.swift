@@ -70,19 +70,11 @@ struct PhotoLibraryView: View {
     @State private var deleteIDs: Set<UUID> = []
     @State private var showingDelete = false
     @State private var showingSettings = false
-    @State private var showingBindery = false
-    @State private var showingFolio = false
+    @State private var showingToolbox = false
     @ObservedObject private var updates = UpdateChecker.shared
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 4, alignment: .top),
                                 count: 3)
-
-    private var binderySourceIDs: [UUID] {
-        selected.intersection(selectablePhotoIDs).sorted { a, b in
-            (model.library.first { $0.id == a }?.createdAt ?? .distantPast)
-                < (model.library.first { $0.id == b }?.createdAt ?? .distantPast)
-        }
-    }
 
     private var selectablePhotoIDs: Set<UUID> {
         var ids = Set(model.library.map(\.id))
@@ -164,12 +156,8 @@ struct PhotoLibraryView: View {
             SettingsView()
                 .environmentObject(model)
         }
-        .sheet(isPresented: $showingBindery) {
-            BinderyScreen(sourceIDs: binderySourceIDs)
-                .environmentObject(model)
-        }
-        .sheet(isPresented: $showingFolio) {
-            FolioStudioScreen(sourceIDs: binderySourceIDs)
+        .fullScreenCover(isPresented: $showingToolbox) {
+            ToolboxScreen()
                 .environmentObject(model)
         }
         .sheet(item: $updates.availableUpdate) { update in
@@ -277,6 +265,18 @@ struct PhotoLibraryView: View {
                                 Label("从文件导入 RAW / JPEG", systemImage: "folder")
                             }
                         }
+
+                        Button {
+                            showingToolbox = true
+                        } label: {
+                            Image(systemName: "wrench.and.screwdriver")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(Color.labCream)
+                                .frame(width: 44, height: 44)
+                                .labGlassInteractive(in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("工具箱")
 
                         Button {
                             showingSettings = true
@@ -748,17 +748,6 @@ struct PhotoLibraryView: View {
                         Label("生成 4:5 配方海报", systemImage: "photo.artframe")
                     }
                     .disabled(selected.count != 1)
-                    Divider()
-                    Button {
-                        showingFolio = true
-                    } label: {
-                        Label("照片书工作室（写实 3D 翻页）", systemImage: "book.closed")
-                    }
-                    Button {
-                        showingBindery = true
-                    } label: {
-                        Label("装帧工作室（照片边框 · 拼图）", systemImage: "photo.artframe")
-                    }
                     Divider()
                     Button {
                         _ = model.importRecipeCode(UIPasteboard.general.string)
