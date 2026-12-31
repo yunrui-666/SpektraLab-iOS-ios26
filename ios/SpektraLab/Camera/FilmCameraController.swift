@@ -1204,7 +1204,9 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
                     self.flashNotice("RAW 保存到相册失败：\(error.localizedDescription)")
                 }
                 // Hand the DNG to the darkroom so it is developed, not only filed.
-                self.shot = FilmShot(data: raw, styleID: self.selectedStyleID, typeHint: .dng)
+                // `UTType.dng` itself is iOS 18+, so resolve the raw type by identifier.
+                let rawType = UTType("com.adobe.raw-image") ?? .data
+                self.shot = FilmShot(data: raw, styleID: self.selectedStyleID, typeHint: rawType)
             }
             return
         }

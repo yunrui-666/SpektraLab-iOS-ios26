@@ -297,8 +297,8 @@ enum PostGrade {
         for band in HSLBand.allCases {
             var dist = abs(h - band.center)
             if dist > 180 { dist = 360 - dist }
-            guard dist < band.halfWidth else { continue }
-            let w = 1 - dist / band.halfWidth
+            guard dist < HSLBand.halfWidth else { continue }
+            let w = 1 - dist / HSLBand.halfWidth
             dHue += w * (hsl[band.key("hue")] ?? 0) * 60
             dSat += w * (hsl[band.key("sat")] ?? 0)
             dLum += w * (hsl[band.key("lum")] ?? 0) * 0.5
