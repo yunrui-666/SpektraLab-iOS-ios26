@@ -148,9 +148,11 @@ enum ParamDefaults {
         // must not meter it a second time: re-metering a bright portrait with
         // the `balanced` meter pushed skin and highlights into overexposure.
         // Only camera RAW keeps the engine meter, and then in
-        // `protect_highlights` mode. Highlight headroom inflation, additive
-        // halation and the default hue rotation are off as well, so bright
-        // faces and skies stay inside the print.
+        // `protect_highlights` mode. The synthetic highlight headroom
+        // inflation is off as well, so bright faces and skies stay inside the
+        // print. Only keys listed in the engine's own parameter schema
+        // (engine/src/core/params.cpp) are sent: an unknown key aborts the
+        // whole open call.
         let scannedPositivePaper = paper == "ilford_multigrade_iv_rc"
         var delta: [String: ParamValue] = [
             // Match the macOS preview host and its Core Image conversion:
@@ -165,6 +167,7 @@ enum ParamDefaults {
             FilmParam.printStock.key: .string(paper),
             FilmParam.autoExposure.key: .bool(isRAW),
             "auto_exposure_method": .string(isRAW ? "protect_highlights" : "balanced"),
+            "film_format_mm": .number(36),
             "print_exposure": .number(1.0),
             FilmParam.grainActive.key: .bool(true),
             "grain_sublayers_active": .bool(true),
@@ -172,10 +175,8 @@ enum ParamDefaults {
             "halation_scatter_amount": .number(1),
             "halation_headroom_ev": .number(0.0),
             "halation_boost_ev": .number(0.0),
-            "halation_additive": .bool(false),
             "dir_couplers_active": .bool(true),
             "dir_couplers_amount": .number(1),
-            "hue_correction": .number(0.0),
             FilmParam.glareActive.key: .bool(true),
             "scanner_white_correction": .bool(true),
             "scanner_black_correction": .bool(true),
