@@ -27,17 +27,12 @@ extension Color {
 extension View {
     /// Native Liquid Glass on Xcode 27. Older CI images do not expose the
     /// symbol, so they compile the same layout with a material fallback.
-    @ViewBuilder
     nonisolated func labGlass<S: Shape>(_ active: Bool = true, in shape: S) -> some View {
 #if compiler(>=6.2) && canImport(SwiftUI, _version: 26.0)
         glassEffect(active ? .regular : .clear, in: shape)
 #else
-        if active {
-            background(.ultraThinMaterial, in: shape)
-                .overlay(shape.stroke(Color.white.opacity(0.10), lineWidth: 1))
-        } else {
-            self
-        }
+        background(active ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear), in: shape)
+            .overlay(shape.stroke(Color.white.opacity(active ? 0.10 : 0), lineWidth: 1))
 #endif
     }
 
@@ -45,12 +40,8 @@ extension View {
 #if compiler(>=6.2) && canImport(SwiftUI, _version: 26.0)
         glassEffect(active ? .regular.interactive() : .clear, in: shape)
 #else
-        if active {
-            background(.ultraThinMaterial, in: shape)
-                .overlay(shape.stroke(Color.white.opacity(0.10), lineWidth: 1))
-        } else {
-            self
-        }
+        background(active ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear), in: shape)
+            .overlay(shape.stroke(Color.white.opacity(active ? 0.10 : 0), lineWidth: 1))
 #endif
     }
 
