@@ -13,6 +13,7 @@ import CoreVideo
 import Foundation
 import Metal
 import MetalKit
+import SwiftUI
 
 /// Layout must match `FilmViewfinderUniforms` in FilmViewfinder.metal: 32 bytes.
 struct FilmViewfinderUniforms {
