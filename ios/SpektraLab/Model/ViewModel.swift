@@ -184,6 +184,14 @@ final class ViewModel: ObservableObject {
     /// The picked photo, kept so it can be re-decoded at full size for export.
     private var pickedItem: PhotosPickerItem?
     private var originalTypeHint: UTType?
+    /// Whether the open source is a camera RAW (DNG/NEF/ARW…) rather than a
+    /// camera-processed JPEG/HEIC. Only RAW keeps the engine's meter.
+    private var sourceIsRAW: Bool {
+        if let typeHint = originalTypeHint, typeHint.conforms(to: .rawImage) { return true }
+        guard let data = originalData,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return ImageDecoder.isRAW(source: source, typeHint: originalTypeHint)
+    }
     /// Original bytes for the full-resolution export; a preview-only
     /// transferable must never replace them.
     private var originalData: Data?
@@ -431,7 +439,9 @@ final class ViewModel: ObservableObject {
             let cube = try await engine.perform { () -> [Float16]? in
                 let chart = PreviewLUTBaker.chartPixels()
                 var delta = ParamDefaults.delta(film: stock.id, paper: paper)
-                delta[ParamDefaults.productDefaultsKey] = .bool(true)
+                // TRED's open delta does not switch on product_defaults: the
+                // enlarger keeps its mid-grey compensation so the print is
+                // exposed like the reference app instead of running hot.
                 delta[FilmParam.grainActive.key] = .bool(false)
                 delta[FilmParam.halationActive.key] = .bool(false)
                 delta[FilmParam.glareActive.key] = .bool(false)
@@ -535,17 +545,16 @@ final class ViewModel: ObservableObject {
         currentRecipe.engineDelta(filmName: currentFilmName,
                                   imageAspect: naturalAspect,
                                   stamp: dateStampDate,
-                                  shootingData: shootingDataText)
+                                  shootingData: shootingDataText,
+                                  isRAW: sourceIsRAW)
     }
 
-    /// The delta for `spk_open` only. `product_defaults` selects the product's
-    /// defaults at open time; `spk_set_params` does not accept the key, so it
-    /// must not be part of `currentEngineDelta()`, which also feeds the live
-    /// parameter updates.
+    /// The delta for `spk_open`. TRED's open delta is exactly the recipe
+    /// delta: it does not switch on `product_defaults`, so the enlarger keeps
+    /// its mid-grey exposure compensation and imported photographs print at
+    /// the file's own exposure instead of running bright.
     private func currentOpenDelta() -> [String: ParamValue] {
-        var delta = currentEngineDelta()
-        delta[ParamDefaults.productDefaultsKey] = .bool(true)
-        return delta
+        currentEngineDelta()
     }
 
     // MARK: - the photo wall
@@ -829,11 +838,12 @@ final class ViewModel: ObservableObject {
             ? decoded.centerCropped(toTargetAspect: orientation.targetAspect(for: gate,
                                                                             sourceAspect: sourceAspect))
             : decoded
+        let thumbnailIsRAW = hintID.flatMap(UTType.init)?.conforms(to: .rawImage) ?? false
         var delta = recipe.engineDelta(filmName: filmName(for: recipe.filmStock),
                                        imageAspect: sourceAspect,
                                        stamp: photo.createdAt,
-                                       shootingData: "1/125  F2.8  ISO 400  50mm")
-        delta[ParamDefaults.productDefaultsKey] = .bool(true)
+                                       shootingData: "1/125  F2.8  ISO 400  50mm",
+                                       isRAW: thumbnailIsRAW)
         delta["preview_long_edge"] = .number(900)
         let openDelta = delta
         let bitmap = try await engine.perform {

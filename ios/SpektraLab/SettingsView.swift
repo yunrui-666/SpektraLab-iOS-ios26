@@ -262,7 +262,7 @@ struct SettingsView: View {
             Text("One Photo \(OwnServer.versionText)")
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(Color.labCream.opacity(0.6))
-            Text("基于 SpektraLab 的 GPL-3.0 修改版 · 服务器 \(OwnServer.base)")
+            Text("基于 SpektraLab 的 GPL-3.0 修改版")
                 .font(.system(size: 9.5))
                 .foregroundStyle(Color.labCream.opacity(0.35))
                 .lineLimit(1)

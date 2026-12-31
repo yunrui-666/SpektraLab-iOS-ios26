@@ -59,8 +59,9 @@ struct PhotoRecipe: Codable, Equatable, Sendable {
     func engineDelta(filmName: String,
                      imageAspect: CGFloat,
                      stamp: Date,
-                     shootingData: String) -> [String: ParamValue] {
-        var delta = ParamDefaults.delta(film: filmStock, paper: printStock)
+                     shootingData: String,
+                     isRAW: Bool = false) -> [String: ParamValue] {
+        var delta = ParamDefaults.delta(film: filmStock, paper: printStock, isRAW: isRAW)
         for (key, value) in normalizedParams { delta[key] = .number(value) }
 
         let gate = FilmGateCatalog.resolve(selection: overscanFormat, imageAspect: imageAspect)

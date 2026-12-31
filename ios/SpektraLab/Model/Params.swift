@@ -142,7 +142,16 @@ enum ParamDefaults {
     /// change and the slider appears to do nothing.
     static let productDefaultsKey = "product_defaults"
 
-    static func delta(film: String, paper: String) -> [String: ParamValue] {
+    static func delta(film: String, paper: String, isRAW: Bool = false) -> [String: ParamValue] {
+        // Follow the TRED / SpektraLab-Android session defaults. A camera
+        // JPEG or HEIC has already been metered by the phone, so the engine
+        // must not meter it a second time: re-metering a bright portrait with
+        // the `balanced` meter pushed skin and highlights into overexposure.
+        // Only camera RAW keeps the engine meter, and then in
+        // `protect_highlights` mode. Highlight headroom inflation, additive
+        // halation and the default hue rotation are off as well, so bright
+        // faces and skies stay inside the print.
+        let scannedPositivePaper = paper == "ilford_multigrade_iv_rc"
         var delta: [String: ParamValue] = [
             // Match the macOS preview host and its Core Image conversion:
             // linear ProPhoto in, sRGB out. The engine performs no implicit
@@ -151,20 +160,27 @@ enum ParamDefaults {
             "input_cctf_decoding": .bool(false),
             "output_color_space": .string("sRGB"),
             "output_cctf_encoding": .bool(true),
+            "scan_film": .bool(false),
             FilmParam.filmStock.key: .string(film),
             FilmParam.printStock.key: .string(paper),
-            FilmParam.autoExposure.key: .bool(true),
-            "auto_exposure_method": .string("balanced"),
-            "film_format_mm": .number(36),
+            FilmParam.autoExposure.key: .bool(isRAW),
+            "auto_exposure_method": .string(isRAW ? "protect_highlights" : "balanced"),
+            "print_exposure": .number(1.0),
             FilmParam.grainActive.key: .bool(true),
             "grain_sublayers_active": .bool(true),
             FilmParam.halationActive.key: .bool(true),
             "halation_scatter_amount": .number(1),
-            "halation_headroom_ev": .number(4),
+            "halation_headroom_ev": .number(0.0),
+            "halation_boost_ev": .number(0.0),
+            "halation_additive": .bool(false),
             "dir_couplers_active": .bool(true),
             "dir_couplers_amount": .number(1),
+            "hue_correction": .number(0.0),
             FilmParam.glareActive.key: .bool(true),
-            "filter_shift_scale": .number(40),
+            "scanner_white_correction": .bool(true),
+            "scanner_black_correction": .bool(true),
+            "extended_dynamic_range": .bool(!scannedPositivePaper),
+            "filter_shift_scale": .number(1.0),
         ]
         for control in ParamCatalog.all {
             delta[control.key] = .number(control.defaultValue)
