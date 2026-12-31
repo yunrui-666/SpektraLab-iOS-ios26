@@ -339,7 +339,7 @@ struct BinderyScreen: View {
                         inkIndex = index
                     } label: {
                         Circle()
-                            .fill(BinderyArt.uiColor(hex))
+                            .fill(Color(uiColor: BinderyArt.uiColor(hex)))
                             .frame(width: 26, height: 26)
                             .overlay {
                                 Circle().stroke(Color.white.opacity(inkIndex == index ? 0.9 : 0.15),
@@ -762,16 +762,16 @@ struct BookFlipViewer: View {
 
     private func blankLeaf(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
-            LinearGradient(colors: [BinderyArt.uiColor(edition.paper, 1),
-                                    BinderyArt.uiColor(BinderyArt.mix(edition.paper, 0x000000, 0.10), 1)],
+            LinearGradient(colors: [Color(uiColor: BinderyArt.uiColor(edition.paper, 1)),
+                                    Color(uiColor: BinderyArt.uiColor(BinderyArt.mix(edition.paper, 0x000000, 0.10), 1))],
                            startPoint: .top, endPoint: .bottom)
         }
         .frame(width: width, height: height)
     }
 
     private var blankLeafView: some View {
-        LinearGradient(colors: [BinderyArt.uiColor(edition.paper, 1),
-                                BinderyArt.uiColor(BinderyArt.mix(edition.paper, 0x000000, 0.12), 1)],
+        LinearGradient(colors: [Color(uiColor: BinderyArt.uiColor(edition.paper, 1)),
+                                Color(uiColor: BinderyArt.uiColor(BinderyArt.mix(edition.paper, 0x000000, 0.12), 1))],
                        startPoint: .top, endPoint: .bottom)
             .aspectRatio(1 / 1.414, contentMode: .fit)
     }

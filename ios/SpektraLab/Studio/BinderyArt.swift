@@ -150,8 +150,8 @@ enum BinderyArt {
     static func drawText(_ ctx: CGContext, _ text: String, in rect: CGRect,
                          font: UIFont, color: UInt32, alpha: CGFloat = 1,
                          kern: CGFloat = 0, align: NSTextAlignment = .left,
-                         lineSpacing: CGFloat = 0) -> CGRect {
-        guard !text.isEmpty else { return rect }
+                         lineSpacing: CGFloat = 0) {
+        guard !text.isEmpty else { return }
         let para = NSMutableParagraphStyle()
         para.alignment = align
         para.lineSpacing = lineSpacing
@@ -162,12 +162,8 @@ enum BinderyArt {
             .paragraphStyle: para,
         ]
         ctx.saveGState()
-        let drawn = (text as NSString).draw(
-            with: rect.integral,
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: attrs, context: nil)
+        text.draw(in: rect.integral, withAttributes: attrs)
         ctx.restoreGState()
-        return drawn
     }
 
     /// Words with a soft light round them, as writing on a dark board.
@@ -418,7 +414,7 @@ enum BinderyArt {
     static func renderFrame(_ job: BinderyFrameJob) -> UIImage {
         let w = job.width
         guard let photo = job.source.cgImage else {
-            return renderer(w, w, true) { _ in }
+            return renderer(w, w, opaque: true) { _ in }
         }
         switch job.frame.id {
         case "galleryBlack":
@@ -443,7 +439,7 @@ enum BinderyArt {
         let bg: UInt32 = dark ? 0x101012 : 0xfbfaf7
         let ink: UInt32 = dark ? 0xe9e4d8 : 0x1c1c1e
         let window = CGRect(x: w * 0.09, y: h * 0.075, width: w * 0.82, height: h * 0.72)
-        return renderer(w, h, true) { ctx in
+        return renderer(w, h, opaque: true) { ctx in
             ctx.setFillColor(rgba(bg, 1))
             ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
             drawCover(ctx, photo, in: window)
@@ -472,7 +468,7 @@ enum BinderyArt {
         let mat = CGRect(x: w * 0.10, y: h * 0.08, width: w * 0.80, height: h * 0.70)
         let window = CGRect(x: w * 0.145, y: h * 0.115, width: w * 0.71, height: h * 0.525)
         let plaque = CGRect(x: w * 0.27, y: h * 0.845, width: w * 0.46, height: h * 0.085)
-        return renderer(w, h, true) { ctx in
+        return renderer(w, h, opaque: true) { ctx in
             let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
                                       colors: [rgba(0x3d3d44, 1), rgba(0x232327, 1)] as CFArray,
                                       locations: [0, 1])!
@@ -517,7 +513,7 @@ enum BinderyArt {
     private static func frameFilmstrip(_ job: BinderyFrameJob, w: CGFloat, photo: CGImage) -> UIImage {
         let h = w * 1.34
         let window = CGRect(x: w * 0.07, y: h * 0.135, width: w * 0.86, height: h * 0.755)
-        return renderer(w, h, true) { ctx in
+        return renderer(w, h, opaque: true) { ctx in
             ctx.setFillColor(rgba(0x151311, 1))
             ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
             grain(ctx, CGRect(x: 0, y: 0, width: w, height: h), strength: 1.1, seed: 17)
@@ -533,7 +529,7 @@ enum BinderyArt {
                 }
                 x += pitch
             }
-            let orange = 0xd98a3a
+            let orange: UInt32 = 0xd98a3a
             drawText(ctx, "ONE PHOTO 400",
                      in: CGRect(x: w * 0.07, y: h * 0.045, width: w * 0.4, height: h * 0.045),
                      font: mono(w * 0.017, .medium), color: orange, alpha: 0.9,
@@ -563,7 +559,7 @@ enum BinderyArt {
         let h = w * 1.24
         let card = CGRect(x: w * 0.05, y: h * 0.035, width: w * 0.90, height: h * 0.93)
         let window = CGRect(x: w * 0.105, y: h * 0.085, width: w * 0.79, height: h * 0.60)
-        return renderer(w, h, true) { ctx in
+        return renderer(w, h, opaque: true) { ctx in
             ctx.setFillColor(rgba(0xffffff, 1))
             ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
             ctx.saveGState()
@@ -598,7 +594,7 @@ enum BinderyArt {
         let h = w * 1.22
         let card = CGRect(x: w * 0.055, y: h * 0.045, width: w * 0.89, height: h * 0.91)
         let window = CGRect(x: w * 0.105, y: h * 0.09, width: w * 0.79, height: h * 0.52)
-        return renderer(w, h, true) { ctx in
+        return renderer(w, h, opaque: true) { ctx in
             ctx.setFillColor(rgba(0xffffff, 1))
             ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
             ctx.saveGState()
@@ -651,7 +647,7 @@ enum BinderyArt {
         let h = w * 1.18
         let card = CGRect(x: w * 0.03, y: h * 0.03, width: w * 0.94, height: h * 0.94)
         let window = CGRect(x: w * 0.09, y: h * 0.09, width: w * 0.82, height: h * 0.70)
-        return renderer(w, h, true) { ctx in
+        return renderer(w, h, opaque: true) { ctx in
             ctx.setFillColor(rgba(0xf6f3ec, 1))
             ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
             ctx.saveGState()
@@ -682,7 +678,7 @@ enum BinderyArt {
         let h = w * 1.25
         let layout = job.layout.clamped()
         let sources = Array(job.sources.prefix(layout.slots.count))
-        return renderer(w, h, true) { ctx in
+        return renderer(w, h, opaque: true) { ctx in
             drawGround(ctx, w, h, job.ground, sources)
             for (index, source) in sources.enumerated() {
                 guard let photo = source.cgImage, index < layout.slots.count else { continue }
@@ -904,7 +900,7 @@ enum BinderyArt {
     private static func drawPaperMarks(_ ctx: CGContext, _ w: CGFloat, _ paper: BinderyPaperOption,
                                        _ card: CGRect, _ window: CGRect,
                                        frameNumber: Int, month: String, portrait: Bool) {
-        let ink = luma(paper.color) > 0.5 ? 0x3a3833 : 0xe6e1d6
+        let ink: UInt32 = luma(paper.color) > 0.5 ? 0x3a3833 : 0xe6e1d6
         let cw = card.width
         switch paper.id {
         case "card":
@@ -948,7 +944,7 @@ enum BinderyArt {
                      font: mono(cw * 0.020, .medium), color: ink, alpha: 0.6,
                      kern: cw * 0.004, align: .center, lineSpacing: cw * 0.006)
         case "film":
-            let orange = 0xd98a3a
+            let orange: UInt32 = 0xd98a3a
             let texts = ["PHOTO 400", "▸ \(frameNumber % 37)", "\(frameNumber % 37)A"]
             let positions: [CGFloat] = [0.18, 0.52, 0.82]
             if portrait {
@@ -1003,12 +999,12 @@ enum BinderyArt {
             CGRect(x: x, y: y, width: w, height: h)
         }
         if count <= 0 { return [] }
-        let cap = capacity(of: kind)
+        let cap = BinderyEditionCatalog.capacity(of: kind)
         if count != cap {
             switch count {
-            case 1: return leafBoxes("window", 1, right: right)
-            case 2: return leafBoxes("stack", 2, right: right)
-            case 3: return leafBoxes("hero", 3, right: right)
+            case 1: return leafBoxes("window", count: 1, right: right)
+            case 2: return leafBoxes("stack", count: 2, right: right)
+            case 3: return leafBoxes("hero", count: 3, right: right)
             default:
                 let field = CGRect(x: 0.072, y: 0.083, width: 0.856, height: 0.762)
                 let gap = 0.016
@@ -1066,7 +1062,7 @@ enum BinderyArt {
         var pi = 0
         while cursor < photoCount {
             let leaf = edition.leaf(pi)
-            let cap = capacity(of: leaf)
+            let cap = BinderyEditionCatalog.capacity(of: leaf)
             let n = max(1, min(cap, photoCount - cursor))
             pages.append(BinderyBookPage(leaf: leaf, photoStart: cursor, photoCount: n))
             cursor += n
@@ -1103,7 +1099,7 @@ enum BinderyArt {
                        height: box.height * field.height)
             }
         }
-        return renderer(w, h, true) { ctx in
+        return renderer(w, h, opaque: true) { ctx in
             ctx.setFillColor(rgba(edition.paper, 1))
             ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
             grain(ctx, CGRect(x: 0, y: 0, width: w, height: h), strength: 0.5, seed: UInt32(page) * 7 + 5)
@@ -1141,7 +1137,7 @@ enum BinderyArt {
     private static func renderCover(_ job: BinderyBookJob, w: CGFloat, h: CGFloat) -> UIImage {
         let edition = job.edition
         let title = job.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return renderer(w, h, true) { ctx in
+        return renderer(w, h, opaque: true) { ctx in
             ctx.setFillColor(rgba(edition.cover, 1))
             ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
             grain(ctx, CGRect(x: 0, y: 0, width: w, height: h), strength: 0.6, seed: 9)
@@ -1217,10 +1213,11 @@ enum BinderyArt {
                 let path = CGMutablePath()
                 var first = true
                 for i in 0...48 {
-                    let t = CGFloat(i) / 48
+                    let t = Double(i) / 48
                     let x = w * (0.055 + t * 0.89)
-                    let wave = (sin(t * 9 + Float(k) * 0.42) + sin(t * 17 - Float(k) * 0.61) * 0.21)
-                    let y = baseY + CGFloat(wave) * h * 0.006
+                    let waveA = sin(t * 9 + Double(k) * 0.42)
+                    let waveB = sin(t * 17 - Double(k) * 0.61) * 0.21
+                    let y = baseY + CGFloat(waveA + waveB) * h * 0.006
                     if first { path.move(to: CGPoint(x: x, y: y)); first = false }
                     else { path.addLine(to: CGPoint(x: x, y: y)) }
                 }
