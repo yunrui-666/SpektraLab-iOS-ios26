@@ -33,103 +33,9 @@ struct FilmCameraScreen: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-
-            FilmViewfinderView(renderer: camera.renderer)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-
-            // Double exposure: the first frame glows through the viewfinder
-            // while the second one is being framed.
-            if camera.pendingExposureImage != nil {
-                doubleExposurePreview
-            }
-
-            // The viewfinder's touch surface: pinch to zoom, tap to focus.
-            // It sits below the controls, so buttons keep working.
-            GeometryReader { geo in
-                Color.clear
-                    .contentShape(Rectangle())
-                    .gesture(
-                        MagnificationGesture()
-                            .onChanged { value in
-                                if pinchAnchor == nil { pinchAnchor = camera.zoomDisplay }
-                                camera.setZoom(displayFactor: (pinchAnchor ?? 1) * value)
-                            }
-                            .onEnded { _ in pinchAnchor = nil }
-                    )
-                    .simultaneousGesture(
-                        SpatialTapGesture()
-                            .onEnded { value in
-                                camera.focus(atViewPoint: value.location, viewSize: geo.size)
-                                showFocusReticle(at: value.location)
-                            }
-                    )
-            }
-            .ignoresSafeArea()
-
-            LinearGradient(colors: [.black.opacity(0.5), .clear, .black.opacity(0.62)],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-
-            if camera.splitCompare {
-                splitCompareOverlay
-            }
-
-            if camera.brightLineEnabled {
-                brightLineOverlay
-            }
-
-            horizonLevel
-
-            VStack(spacing: 0) {
-                topBar
-                Spacer(minLength: 0)
-                if camera.countdown > 0 {
-                    countdownBadge
-                        .padding(.bottom, 18)
-                }
-                if camera.isRecording {
-                    recordingBadge
-                        .padding(.bottom, 14)
-                }
-                bottomDeck
-            }
-            .zIndex(5)
-
-            if let reticle = focusReticle {
-                FocusReticleView()
-                    .position(reticle.point)
-                    .id(reticle.id)
-                    .allowsHitTesting(false)
-                    .zIndex(6)
-            }
-
-            if let message = camera.errorMessage {
-                errorCard(message)
-                    .zIndex(10)
-            }
-            if let busy = model.libraryBusy {
-                busyCard(busy)
-                    .zIndex(10)
-            }
-            if let notice = camera.notice {
-                Text(notice)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.labCream)
-                    .padding(.horizontal, 16)
-                    .frame(height: 36)
-                    .background(Color.black.opacity(0.66), in: Capsule())
-                    .overlay {
-                        Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
-                    }
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 68)
-                    .transition(.opacity)
-                    .zIndex(9)
-                    .allowsHitTesting(false)
-            }
+            viewfinderStage
+            controlChrome
+            overlayAlerts
         }
         .animation(.easeOut(duration: 0.2), value: camera.notice)
         .preferredColorScheme(.dark)
@@ -176,6 +82,124 @@ struct FilmCameraScreen: View {
                     camera.setStyleLUT(nil)
                     applyPreviewFilm(selectedFilm)
                 }
+            }
+        }
+    }
+
+    // MARK: - body layers
+
+    private var viewfinderStage: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            FilmViewfinderView(renderer: camera.renderer)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            // Double exposure: the first frame glows through the viewfinder
+            // while the second one is being framed.
+            if camera.pendingExposureImage != nil {
+                doubleExposurePreview
+            }
+
+            touchSurface
+
+            LinearGradient(colors: [.black.opacity(0.5), .clear, .black.opacity(0.62)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            if camera.splitCompare {
+                splitCompareOverlay
+            }
+
+            if camera.brightLineEnabled {
+                brightLineOverlay
+            }
+
+            horizonLevel
+        }
+    }
+
+    /// The viewfinder's touch surface: pinch to zoom, tap to focus. It sits
+    /// below the controls, so buttons keep working.
+    private var touchSurface: some View {
+        GeometryReader { geo in
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { value in
+                            if pinchAnchor == nil { pinchAnchor = camera.zoomDisplay }
+                            camera.setZoom(displayFactor: (pinchAnchor ?? 1) * value)
+                        }
+                        .onEnded { _ in pinchAnchor = nil }
+                )
+                .simultaneousGesture(
+                    SpatialTapGesture()
+                        .onEnded { value in
+                            camera.focus(atViewPoint: value.location, viewSize: geo.size)
+                            showFocusReticle(at: value.location)
+                        }
+                )
+        }
+        .ignoresSafeArea()
+    }
+
+    private var controlChrome: some View {
+        VStack(spacing: 0) {
+            topBar
+            Spacer(minLength: 0)
+            if camera.countdown > 0 {
+                countdownBadge
+                    .padding(.bottom, 18)
+            }
+            if camera.isRecording {
+                recordingBadge
+                    .padding(.bottom, 14)
+            }
+            bottomDeck
+        }
+        .zIndex(5)
+    }
+
+    private var overlayAlerts: some View {
+        ZStack {
+            if let reticle = focusReticle {
+                FocusReticleView()
+                    .position(reticle.point)
+                    .id(reticle.id)
+                    .allowsHitTesting(false)
+                    .zIndex(6)
+            }
+            if let message = camera.errorMessage {
+                errorCard(message)
+                    .zIndex(10)
+            }
+            if let busy = model.libraryBusy {
+                busyCard(busy)
+                    .zIndex(10)
+            }
+            noticeToast
+        }
+    }
+
+    private var noticeToast: some View {
+        Group {
+            if let notice = camera.notice {
+                Text(notice)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.labCream)
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .background(Color.black.opacity(0.66), in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 68)
+                    .zIndex(9)
+                    .allowsHitTesting(false)
             }
         }
     }

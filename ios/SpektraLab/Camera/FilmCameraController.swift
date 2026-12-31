@@ -1052,7 +1052,7 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
                     return
                 }
                 do {
-                    try await PhotoLibrary.saveData(raw, uti: UTType.dng.identifier)
+                    try await PhotoLibrary.saveData(raw, uti: "com.adobe.raw-image")
                     self.flashNotice("RAW（DNG）已保存到相册")
                 } catch {
                     self.flashNotice("RAW 保存失败：\(error.localizedDescription)")

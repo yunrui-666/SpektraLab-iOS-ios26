@@ -14,6 +14,7 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import SwiftUI
 import UIKit
 
 /// One look in the style library.
