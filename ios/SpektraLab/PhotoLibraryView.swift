@@ -322,7 +322,7 @@ struct PhotoLibraryView: View {
         }
     }
 
-    private func chip(icon: String, title: String, tint: Color) -> some View {
+    nonisolated private func chip(icon: String, title: String, tint: Color) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon)
                 .font(.system(size: 12.5, weight: .semibold))
