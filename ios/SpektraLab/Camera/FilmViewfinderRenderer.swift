@@ -26,6 +26,8 @@ struct FilmViewfinderUniforms {
     var lutSize: Float = 32
     /// Display-space split boundary for original-vs-film compare; < 0 = off.
     var splitX: Float = -1
+    /// White balance gains applied to the frame before the film look.
+    var wbGains = SIMD3<Float>(1, 1, 1)
 }
 
 final class FilmViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
@@ -51,6 +53,8 @@ final class FilmViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendab
     private var splitEnabled = false
     /// Where the divider sits, 0...1 across the viewfinder.
     private var splitFraction: Float = 0.5
+    /// White balance gains (colour temperature / tint dials).
+    private var wbGains = SIMD3<Float>(1, 1, 1)
     /// Width/height of the most recent frame in its upright (display)
     /// orientation, so a portrait buffer and a rotated landscape buffer both
     /// report the same thing.
@@ -246,6 +250,13 @@ final class FilmViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendab
         lock.unlock()
     }
 
+    /// Set the white balance gains applied to the frame before the film look.
+    func setWhiteBalanceGains(_ gains: SIMD3<Float>) {
+        lock.lock()
+        wbGains = gains
+        lock.unlock()
+    }
+
     // MARK: - MTKViewDelegate
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -267,6 +278,7 @@ final class FilmViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendab
         let lutSize = self.lutSize
         let rotate90 = self.rotate90
         let splitX: Float = splitEnabled ? splitFraction : -1
+        let gains = wbGains
         lock.unlock()
 
         if let frame, let activeLUT {
@@ -292,6 +304,7 @@ final class FilmViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendab
             uniforms.useLUT = useLUT ? 1 : 0
             uniforms.lutSize = lutSize
             uniforms.splitX = splitX
+            uniforms.wbGains = gains
 
             encoder.setRenderPipelineState(pipeline)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FilmViewfinderUniforms>.stride, index: 0)

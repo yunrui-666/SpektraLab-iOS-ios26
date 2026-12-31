@@ -23,6 +23,8 @@ struct FilmViewfinderUniforms {
     float lutSize;
     /// Split compare boundary in display-space x (0...1). Negative = off.
     float splitX;
+    /// White balance gains (1,1,1 = the camera's neutral 6500 K).
+    float3 wbGains;
 };
 
 struct FilmViewfinderVertexOut {
@@ -63,7 +65,9 @@ fragment float4 filmViewfinderFragment(FilmViewfinderVertexOut in [[stage_in]],
         uv = float2(st.y, 1.0 - st.x);
     }
     float4 color = camera.sample(camSampler, uv);
-    float3 rgb = color.rgb;
+    // White balance first (the colour temperature / tint dials), then the
+    // film look on top of the balanced frame.
+    float3 rgb = color.rgb * u.wbGains;
     bool splitOn = u.splitX >= 0.0;
     bool applyLook = u.useLUT > 0.5 && (!splitOn || screenX >= u.splitX);
     if (applyLook) {

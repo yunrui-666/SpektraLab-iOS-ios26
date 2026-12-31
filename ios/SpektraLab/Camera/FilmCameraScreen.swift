@@ -23,6 +23,7 @@ struct FilmCameraScreen: View {
     @State private var bakeTask: Task<Void, Never>?
     @State private var previewCalibrating = false
     @State private var splitFraction: CGFloat = 0.5
+    @State private var showWhiteBalance = false
 
     private struct FocusReticle: Equatable {
         let id: UUID
@@ -36,6 +37,12 @@ struct FilmCameraScreen: View {
             FilmViewfinderView(renderer: camera.renderer)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
+
+            // Double exposure: the first frame glows through the viewfinder
+            // while the second one is being framed.
+            if camera.pendingExposureImage != nil {
+                doubleExposurePreview
+            }
 
             // The viewfinder's touch surface: pinch to zoom, tap to focus.
             // It sits below the controls, so buttons keep working.
@@ -67,6 +74,10 @@ struct FilmCameraScreen: View {
 
             if camera.splitCompare {
                 splitCompareOverlay
+            }
+
+            if camera.brightLineEnabled {
+                brightLineOverlay
             }
 
             horizonLevel
@@ -200,18 +211,6 @@ struct FilmCameraScreen: View {
                 } else {
                     camera.lockFocusAndExposure()
                 }
-            }
-            roundToggle(systemName: "rectangle.lefthalf.filled",
-                        active: camera.splitCompare,
-                        label: "原片对比") {
-                withAnimation(.easeOut(duration: 0.15)) {
-                    camera.toggleSplitCompare()
-                }
-            }
-            roundToggle(systemName: "camera.filters",
-                        active: camera.previewLUTEnabled,
-                        label: "胶片预览") {
-                camera.togglePreviewLUT()
             }
         }
         .frame(maxWidth: .infinity)
@@ -365,15 +364,270 @@ struct FilmCameraScreen: View {
     // MARK: - bottom deck
 
     private var bottomDeck: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
+            if camera.doubleExposureEnabled {
+                doubleExposureBar
+            }
+            toolsRow
             if camera.lensStops.count > 1 {
                 lensPicker
             }
-            filmStrip
+            if showWhiteBalance {
+                whiteBalancePanel
+            } else {
+                filmStrip
+            }
             shutterRow
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 14)
+    }
+
+    // MARK: - tool strip
+
+    private var toolsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                toolPill(title: "对比", active: camera.splitCompare) {
+                    withAnimation(.easeOut(duration: 0.15)) { camera.toggleSplitCompare() }
+                }
+                toolPill(title: "框线", active: camera.brightLineEnabled) {
+                    camera.toggleBrightLine()
+                }
+                toolPill(title: camera.doubleExposureEnabled ? "双曝·开" : "双曝",
+                         active: camera.doubleExposureEnabled) {
+                    camera.toggleDoubleExposure()
+                }
+                toolPill(title: "片边", active: model.filmBorderEnabled) {
+                    model.setFilmBorderEnabled(!model.filmBorderEnabled)
+                }
+                toolPill(title: camera.kelvin == 6500 && camera.tintTone == 0
+                              ? "色温" : "\(Int(camera.kelvin))K",
+                         active: showWhiteBalance || camera.kelvin != 6500 || camera.tintTone != 0) {
+                    withAnimation(.easeOut(duration: 0.18)) { showWhiteBalance.toggle() }
+                }
+                toolPill(title: "预览", active: camera.previewLUTEnabled) {
+                    camera.togglePreviewLUT()
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+
+    private func toolPill(title: String, active: Bool,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundStyle(active ? Color.labInk : Color.labCream.opacity(0.88))
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(active ? Color.labCream : Color.black.opacity(0.42), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(active ? Color.clear : Color.white.opacity(0.18), lineWidth: 1)
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+
+    private var doubleExposureBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "square.on.square")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.labRed)
+            Text(camera.pendingExposureImage == nil ? "双曝 · 第 1 张" : "双曝 · 第 2 张")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.labCream)
+            Spacer(minLength: 0)
+            Button {
+                camera.cycleDoubleExposureMode()
+            } label: {
+                Text(camera.doubleExposureMode.title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.labCream)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("切换混光模式")
+            if camera.pendingExposureImage != nil {
+                Button {
+                    camera.clearPendingExposure()
+                } label: {
+                    Text("重拍")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.labCream)
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("重拍第一张")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .background(Color.black.opacity(0.5), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 1)
+        }
+    }
+
+    // MARK: - white balance deck
+
+    private var whiteBalancePanel: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Text("色温")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.labCream.opacity(0.8))
+                    .frame(width: 30, alignment: .leading)
+                Slider(value: Binding(get: { camera.kelvin },
+                                      set: { camera.setWhiteBalance(kelvin: $0, tint: camera.tintTone) }),
+                       in: 2500...8500, step: 50)
+                    .tint(Color.labRed)
+                Text("\(Int(camera.kelvin))K")
+                    .font(.system(size: 11, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.labCream)
+                    .frame(width: 48, alignment: .trailing)
+            }
+            HStack(spacing: 8) {
+                Text("色调")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.labCream.opacity(0.8))
+                    .frame(width: 30, alignment: .leading)
+                Slider(value: Binding(get: { camera.tintTone },
+                                      set: { camera.setWhiteBalance(kelvin: camera.kelvin, tint: $0) }),
+                       in: -100...100, step: 1)
+                    .tint(Color.labRed)
+                Text(String(format: "%+.0f", camera.tintTone))
+                    .font(.system(size: 11, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.labCream)
+                    .frame(width: 48, alignment: .trailing)
+            }
+            HStack {
+                Button {
+                    camera.setWhiteBalance(kelvin: 6500, tint: 0)
+                } label: {
+                    Text("重置 6500K")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.labCream.opacity(0.85))
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Button {
+                    withAnimation(.easeOut(duration: 0.18)) { showWhiteBalance = false }
+                } label: {
+                    Text("完成")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.labInk)
+                        .padding(.horizontal, 14)
+                        .frame(height: 28)
+                        .background(Color.labCream, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .background(Color.black.opacity(0.52),
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.15), lineWidth: 1)
+        }
+    }
+
+    // MARK: - bright-line viewfinder frame
+
+    private var brightLineOverlay: some View {
+        GeometryReader { geo in
+            let zoom = max(camera.zoomDisplay, 0.01)
+            let fraction: CGFloat = min(max(0.62 / zoom, 0.28), 0.88)
+            let width = geo.size.width * fraction
+            let height = min(width * 4 / 3, geo.size.height * 0.62)
+            let center = CGPoint(x: geo.size.width / 2, y: geo.size.height * 0.42)
+            let rect = CGRect(x: center.x - width / 2, y: center.y - height / 2,
+                              width: width, height: height)
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(Color.white.opacity(0.75), lineWidth: 1.2)
+                    .frame(width: width, height: height)
+                    .position(center)
+                // corner ticks
+                Path { path in
+                    let tick: CGFloat = 14
+                    path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+                    path.addLine(to: CGPoint(x: rect.minX + tick, y: rect.minY))
+                    path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+                    path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + tick))
+                    path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+                    path.addLine(to: CGPoint(x: rect.maxX - tick, y: rect.minY))
+                    path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+                    path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + tick))
+                    path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+                    path.addLine(to: CGPoint(x: rect.minX + tick, y: rect.maxY))
+                    path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+                    path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - tick))
+                    path.move(to: CGPoint(x: rect.maxX, y: rect.maxY))
+                    path.addLine(to: CGPoint(x: rect.maxX - tick, y: rect.maxY))
+                    path.move(to: CGPoint(x: rect.maxX, y: rect.maxY))
+                    path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - tick))
+                }
+                .stroke(Color.white.opacity(0.95), lineWidth: 2.2)
+                Text(focalLabel)
+                    .font(.system(size: 10, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.white.opacity(0.78))
+                    .position(x: center.x, y: rect.maxY + 14)
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .zIndex(5)
+    }
+
+    private var focalLabel: String {
+        let focal = Int((24 * Double(camera.zoomDisplay)).rounded())
+        return "\(focal)mm"
+    }
+
+    // MARK: - double exposure overlay
+
+    private var doubleExposurePreview: some View {
+        Group {
+            if let image = camera.pendingExposureImage {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .ignoresSafeArea()
+                    .opacity(0.55)
+                    .blendMode(swiftBlendMode)
+                    .allowsHitTesting(false)
+            }
+        }
+        .zIndex(3)
+    }
+
+    private var swiftBlendMode: BlendMode {
+        switch camera.doubleExposureMode {
+        case .filmAdd: return .plusLighter
+        case .silhouette: return .screen
+        case .highlight: return .lighten
+        case .shadow: return .darken
+        case .dream: return .softLight
+        }
     }
 
     private var lensPicker: some View {

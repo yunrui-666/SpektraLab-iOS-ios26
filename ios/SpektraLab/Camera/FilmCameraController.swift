@@ -7,8 +7,10 @@
 //  `shot`.
 
 import AVFoundation
+import AudioToolbox
 import Combine
 import CoreGraphics
+import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -19,6 +21,40 @@ import UIKit
 struct FilmShot: Identifiable, Equatable {
     let id = UUID()
     let data: Data
+}
+
+/// The five optical blend modes of the double exposure (先叠光后显影).
+enum DoubleExposureMode: String, CaseIterable, Identifiable, Sendable {
+    case filmAdd, silhouette, highlight, shadow, dream
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .filmAdd: return "胶片加光"
+        case .silhouette: return "剪影滤色"
+        case .highlight: return "高光透叠"
+        case .shadow: return "暗影压叠"
+        case .dream: return "梦境融合"
+        }
+    }
+
+    /// The Core Image compositing filter that matches the mode.
+    var filterName: String {
+        switch self {
+        case .filmAdd: return "CIAdditionCompositing"
+        case .silhouette: return "CIScreenBlendMode"
+        case .highlight: return "CILightenBlendMode"
+        case .shadow: return "CIDarkenBlendMode"
+        case .dream: return "CISoftLightBlendMode"
+        }
+    }
+
+    var next: DoubleExposureMode {
+        let all = Self.allCases
+        let index = all.firstIndex(of: self) ?? 0
+        return all[(index + 1) % all.count]
+    }
 }
 
 /// Session runner kept in a Sendable box so start/stop can hop off the
@@ -76,8 +112,23 @@ final class FilmCameraController: NSObject, ObservableObject {
     @Published private(set) var previewLUTEnabled = true
     /// Whether the split-compare divider (original | film) is on.
     @Published private(set) var splitCompare = false
+    /// Bright-line viewfinder guide (24–85 mm style frame).
+    @Published private(set) var brightLineEnabled = false
+    /// Double exposure: two frames blended in light before the film look.
+    @Published private(set) var doubleExposureEnabled = false
+    @Published private(set) var doubleExposureMode: DoubleExposureMode = .filmAdd
+    /// The first frame of a double exposure waiting for the second.
+    @Published private(set) var pendingExposureImage: UIImage?
+    /// Colour temperature (Kelvin, 2500...8500) and tint (−100...100).
+    @Published private(set) var kelvin: Double = 6500
+    @Published private(set) var tintTone: Double = 0
     /// The finished frame, consumed and cleared by the camera screen.
     @Published var shot: FilmShot?
+
+    /// The first frame of a double exposure, waiting for the second.
+    private var pendingExposure: Data?
+    /// White balance gains currently applied to the viewfinder and captures.
+    private var whiteBalanceGains = SIMD3<Float>(1, 1, 1)
 
     /// The viewfinder's Metal renderer. Kept nonisolated so the capture queue
     /// can hand it frames; all state inside it is behind a lock.
@@ -379,6 +430,78 @@ final class FilmCameraController: NSObject, ObservableObject {
         renderer.setSplitFraction(Float(value))
     }
 
+    /// Toggle the bright-line viewfinder guide (24–85 mm style frame).
+    func toggleBrightLine() {
+        brightLineEnabled.toggle()
+    }
+
+    /// Toggle double exposure. Turning it off drops a pending first frame.
+    func toggleDoubleExposure() {
+        doubleExposureEnabled.toggle()
+        if !doubleExposureEnabled {
+            clearPendingExposure()
+        }
+    }
+
+    /// Cycle the five optical blend modes.
+    func cycleDoubleExposureMode() {
+        doubleExposureMode = doubleExposureMode.next
+    }
+
+    /// Throw away the first exposure and start the pair over.
+    func clearPendingExposure() {
+        pendingExposure = nil
+        pendingExposureImage = nil
+    }
+
+    /// The colour temperature and tint dials. The gains follow the Planckian
+    /// locus, neutral at 6500 K (higher Kelvin = warmer, like a develop
+    /// temperature dial), and are applied the same way to the viewfinder
+    /// (shader) and to captures (Core Image).
+    func setWhiteBalance(kelvin: Double, tint: Double) {
+        let k = min(max(kelvin, 2500), 8500)
+        let t = min(max(tint, -100), 100)
+        self.kelvin = k
+        self.tintTone = t
+        let gains = Self.wbGains(kelvin: k, tint: t)
+        self.whiteBalanceGains = gains
+        renderer.setWhiteBalanceGains(gains)
+    }
+
+    static func wbGains(kelvin: Double, tint: Double) -> SIMD3<Float> {
+        func planck(_ kelvin: Double) -> (Double, Double, Double) {
+            let t = kelvin / 100
+            var r = 0.0, g = 0.0, b = 0.0
+            if t <= 66 {
+                r = 255
+                g = 99.4708025861 * log(t) - 161.1195681661
+                if t <= 19 {
+                    b = 0
+                } else {
+                    b = 138.5177312231 * log(t - 10) - 305.0447927307
+                }
+            } else {
+                r = 329.698727446 * pow(t - 60, -0.1332047592)
+                g = 288.1221695283 * pow(t - 60, -0.0755148492)
+                b = 255
+            }
+            return (min(max(r, 0), 255) / 255, min(max(g, 0), 255) / 255, min(max(b, 0), 255) / 255)
+        }
+        let base = planck(6500)
+        let cur = planck(kelvin)
+        // Greater Kelvin = warmer: divide the neutral by the dialed locus.
+        var gr = base.0 / max(cur.0, 0.02)
+        var gg = base.1 / max(cur.1, 0.02)
+        var gb = base.2 / max(cur.2, 0.02)
+        let tt = tint / 100
+        if tt != 0 {
+            gr *= 1 + 0.12 * tt
+            gb *= 1 + 0.12 * tt
+            gg *= 1 - 0.12 * tt
+        }
+        return SIMD3(Float(max(gr, 0.05)), Float(max(gg, 0.05)), Float(max(gb, 0.05)))
+    }
+
     // MARK: - controls
 
     func cycleFlash() {
@@ -563,6 +686,8 @@ final class FilmCameraController: NSObject, ObservableObject {
     private func capture() {
         guard !isCapturing else { return }
         isCapturing = true
+        // Mechanical shutter click (the system camera sound).
+        AudioServicesPlaySystemSound(1108)
         let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
         if hasFlash {
             let mode: AVCaptureDevice.FlashMode
@@ -604,9 +729,54 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let upright = Self.uprightJPEG(from: data)
+            let exposed = Self.applyingWhiteBalance(upright, gains: self.whiteBalanceGains)
             self.isCapturing = false
-            self.shot = FilmShot(data: upright)
+            if self.doubleExposureEnabled {
+                if let first = self.pendingExposure {
+                    let blended = Self.blend(first: first, second: exposed,
+                                             mode: self.doubleExposureMode)
+                    self.pendingExposure = nil
+                    self.pendingExposureImage = nil
+                    self.shot = FilmShot(data: blended ?? exposed)
+                } else {
+                    self.pendingExposure = exposed
+                    self.pendingExposureImage = UIImage(data: exposed)
+                }
+            } else {
+                self.shot = FilmShot(data: exposed)
+            }
         }
+    }
+
+    /// Bake the colour temperature / tint gains into the capture, so the
+    /// print carries the same white balance as the viewfinder.
+    private static func applyingWhiteBalance(_ data: Data, gains: SIMD3<Float>) -> Data {
+        if abs(gains.x - 1) < 0.001, abs(gains.y - 1) < 0.001, abs(gains.z - 1) < 0.001 {
+            return data
+        }
+        guard let image = CIImage(data: data),
+              let filter = CIFilter(name: "CIColorMatrix") else { return data }
+        filter.setValue(image, forKey: kCIInputImageKey)
+        filter.setValue(CIVector(x: CGFloat(gains.x), y: 0, z: 0, w: 0), forKey: "inputRVector")
+        filter.setValue(CIVector(x: 0, y: CGFloat(gains.y), z: 0, w: 0), forKey: "inputGVector")
+        filter.setValue(CIVector(x: 0, y: 0, z: CGFloat(gains.z), w: 0), forKey: "inputBVector")
+        filter.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+        guard let output = filter.outputImage,
+              let cgImage = CIContext().createCGImage(output, from: output.extent) else { return data }
+        return UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.95) ?? data
+    }
+
+    /// The second exposure blended over the first in light (胶片加光 / 剪影滤色 /
+    /// 高光透叠 / 暗影压叠 / 梦境融合).
+    private static func blend(first: Data, second: Data, mode: DoubleExposureMode) -> Data? {
+        guard let background = CIImage(data: first),
+              let foreground = CIImage(data: second),
+              let filter = CIFilter(name: mode.filterName) else { return nil }
+        filter.setValue(foreground, forKey: kCIInputImageKey)
+        filter.setValue(background, forKey: kCIInputBackgroundImageKey)
+        guard let output = filter.outputImage,
+              let cgImage = CIContext().createCGImage(output, from: output.extent) else { return nil }
+        return UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.95)
     }
 }
 
