@@ -1,17 +1,21 @@
-//  FilmPreviewLUT.swift — the film look shown in the live viewfinder.
+//  FilmLookTable.swift — the instant film look for the live viewfinder.
 //
 //  The darkroom's final print is rendered by the physical engine (measured
 //  stock profiles, exposure solving, paper, grain). A viewfinder needs an
-//  answer in one frame at 30 fps, so the camera screen uses a small 3D LUT
-//  per stock, baked on demand from a look table derived from the profile
-//  (monochrome vs colour, negative vs slide, and the stock's colour family).
-//  The print that comes out of the darkroom is still the engine's; the
-//  viewfinder is a close, fast preview of the stock that will develop it.
+//  answer in one frame at 30 fps, so the camera starts with a small analytic
+//  3D LUT per stock and replaces it with the cube baked by the real engine
+//  (`PreviewLUTBaker`) as soon as that is ready. The print that comes out of
+//  the darkroom is always the engine's; this table is only the fast first
+//  guess and the fallback.
+//
+//  Values are sRGB-encoded in and out: the capture session delivers
+//  display-referred frames, and the viewfinder draws them back into the
+//  same space.
 
 import Foundation
 import simd
 
-enum FilmPreviewLUT {
+enum FilmLookTable {
     /// Cube edge length. 32³ is 256 kB as half floats and smooth enough for a
     /// viewfinder; the sampler interpolates trilinearly in the shader.
     static let dimension = 32
@@ -43,9 +47,7 @@ enum FilmPreviewLUT {
     }
 }
 
-/// The per-stock grade the cube samples. Values are sRGB-encoded in and out:
-/// the camera delivers display-referred frames, and the viewfinder draws
-/// them back into the same space.
+/// The per-stock grade the cube samples.
 private struct FilmLook {
     // Colour stocks.
     var contrast: Float = 0.14
@@ -70,7 +72,6 @@ private struct FilmLook {
         }
         switch Self.family(of: id, slide: stock.type == .positive) {
         case .portra:
-            // Creamy skin, warm highlights, faintly cool lifted shadows.
             contrast = 0.34; lift = 0.030; saturation = 0.93; warmth = 0.070
             shadowTone = SIMD3<Float>(0.010, 0.006, 0.024)
             highlightTone = SIMD3<Float>(0.055, 0.028, -0.026)
@@ -83,7 +84,6 @@ private struct FilmLook {
             shadowTone = SIMD3<Float>(0.016, 0.004, 0.030)
             highlightTone = SIMD3<Float>(0.065, 0.032, -0.030)
         case .gold:
-            // Golden yellow cast and punchy mids.
             contrast = 0.40; lift = 0.026; saturation = 1.12; warmth = 0.110
             shadowTone = SIMD3<Float>(0.004, 0.016, 0.022)
             highlightTone = SIMD3<Float>(0.070, 0.042, -0.040)
@@ -96,7 +96,6 @@ private struct FilmLook {
             shadowTone = SIMD3<Float>(-0.012, 0.000, 0.034)
             highlightTone = SIMD3<Float>(0.042, 0.016, -0.028)
         case .fujiConsumer:
-            // C200: gentle greens, soft contrast.
             contrast = 0.34; lift = 0.030; saturation = 0.96; warmth = 0.020
             shadowTone = SIMD3<Float>(0.004, 0.030, 0.022)
             highlightTone = SIMD3<Float>(0.042, 0.032, -0.022)
@@ -105,12 +104,10 @@ private struct FilmLook {
             shadowTone = SIMD3<Float>(0.004, 0.032, 0.032)
             highlightTone = SIMD3<Float>(0.036, 0.028, -0.016)
         case .fujiPro:
-            // Pro 400H: airy, cyan shadows, pastel colour.
             contrast = 0.28; lift = 0.036; saturation = 0.88; warmth = 0.005
             shadowTone = SIMD3<Float>(0.012, 0.028, 0.040)
             highlightTone = SIMD3<Float>(0.026, 0.026, -0.010)
         case .cinestill:
-            // Tungsten-cool shadows, warm-red halation highlights.
             contrast = 0.40; lift = 0.024; saturation = 1.08; warmth = -0.100
             shadowTone = SIMD3<Float>(0.000, 0.026, 0.066)
             highlightTone = SIMD3<Float>(0.080, 0.022, -0.044)
@@ -127,7 +124,6 @@ private struct FilmLook {
             shadowTone = SIMD3<Float>(0.000, 0.018, 0.036)
             highlightTone = SIMD3<Float>(0.022, 0.014, -0.018)
         case .slideVivid:
-            // Velvia: deep contrast, saturated greens and reds.
             contrast = 0.54; lift = 0.006; saturation = 1.50; warmth = 0.010
             shadowTone = SIMD3<Float>(0.000, 0.010, 0.028)
             highlightTone = SIMD3<Float>(0.024, 0.016, -0.018)
@@ -233,24 +229,19 @@ private struct FilmLook {
             v = min(max(v, 0), 1)
             return (min(v * monoTint.x, 1), min(v * monoTint.y, 1), min(v * monoTint.z, 1))
         }
-        // 1) channel balance (warmth moves red against blue)
         var rr = min(max(r * (1 + warmth), 0), 1)
         var gg = min(max(g, 0), 1)
         var bb = min(max(b * (1 - warmth), 0), 1)
-        // 2) black floor (negative stocks show a little density in the blacks)
         rr = lift + rr * (1 - lift)
         gg = lift + gg * (1 - lift)
         bb = lift + bb * (1 - lift)
-        // 3) S-curve around mid grey, same shape as the mono curve
         rr = rr + (smooth(rr) - rr) * contrast
         gg = gg + (smooth(gg) - gg) * contrast
         bb = bb + (smooth(bb) - bb) * contrast
-        // 4) saturation around luma
         let luma = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb
         rr = luma + (rr - luma) * saturation
         gg = luma + (gg - luma) * saturation
         bb = luma + (bb - luma) * saturation
-        // 5) split toning: shadows and highlights pull in different directions
         let lum = min(max(0.2126 * rr + 0.7152 * gg + 0.0722 * bb, 0), 1)
         let shadow = (1 - lum) * (1 - lum)
         let highlight = lum * lum
@@ -260,7 +251,6 @@ private struct FilmLook {
         return (min(max(rr, 0), 1), min(max(gg, 0), 1), min(max(bb, 0), 1))
     }
 
-    /// Smoothstep S-curve over 0...1; inputs outside are clamped first.
     private func smooth(_ v: Float) -> Float {
         let x = min(max(v, 0), 1)
         return x * x * (3 - 2 * x)

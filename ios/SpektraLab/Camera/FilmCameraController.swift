@@ -1,34 +1,36 @@
-//  CameraController.swift — the in-app film camera's AVFoundation engine.
+//  FilmCameraController.swift — the film camera's AVFoundation engine.
 //
-//  The Android build shoots through its own camera screen: live viewfinder,
-//  film strip, shutter. This controller brings the same core to iOS:
-//  a back/front photo session, lens stops (0.5x / 1x / 3x on a multi-lens
-//  iPhone), pinch zoom, flash modes and a self-timer. The view lives in
-//  `CameraScreen.swift`; a finished capture is published as `shot`.
+//  A back/front photo session with multi-lens zoom stops (0.5× / 1× / 3× on
+//  a multi-lens iPhone), pinch zoom, flash modes, a self-timer, tap-to-focus,
+//  an AE/AF lock and a split-compare toggle for the viewfinder. The view
+//  lives in `FilmCameraScreen.swift`; a finished capture is published as
+//  `shot`.
 
 import AVFoundation
 import Combine
+import CoreGraphics
 import CoreMedia
 import CoreVideo
+import Foundation
 import ImageIO
 import UIKit
 
 /// One frame taken by the in-app camera, ready to be filed on the wall.
-struct CameraShot: Identifiable, Equatable {
+struct FilmShot: Identifiable, Equatable {
     let id = UUID()
     let data: Data
 }
 
 /// Session runner kept in a Sendable box so start/stop can hop off the
 /// main actor without tripping Swift 6's sendability checks.
-private final class CameraSessionBox: @unchecked Sendable {
+private final class FilmCameraSessionBox: @unchecked Sendable {
     let session = AVCaptureSession()
     func start() { session.startRunning() }
     func stop() { session.stopRunning() }
 }
 
 @MainActor
-final class CameraController: NSObject, ObservableObject {
+final class FilmCameraController: NSObject, ObservableObject {
 
     enum FlashSetting: String {
         case off, auto, on
@@ -67,21 +69,24 @@ final class CameraController: NSObject, ObservableObject {
     @Published private(set) var zoomDisplay: CGFloat = 1
     @Published private(set) var countdown = 0
     @Published private(set) var isCapturing = false
+    @Published private(set) var focusLocked = false
     @Published var flash: FlashSetting = .off
     @Published var timerSeconds = 0
     /// Whether the viewfinder applies the selected film's LUT.
     @Published private(set) var previewLUTEnabled = true
+    /// Whether the split-compare divider (original | film) is on.
+    @Published private(set) var splitCompare = false
     /// The finished frame, consumed and cleared by the camera screen.
-    @Published var shot: CameraShot?
+    @Published var shot: FilmShot?
 
     /// The viewfinder's Metal renderer. Kept nonisolated so the capture queue
     /// can hand it frames; all state inside it is behind a lock.
-    nonisolated(unsafe) let renderer = CameraPreviewRenderer()
+    nonisolated(unsafe) let renderer = FilmViewfinderRenderer()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let videoQueue = DispatchQueue(label: "app.onephoto.camera.video", qos: .userInitiated)
     private var outputsAttached = false
 
-    private let sessionBox = CameraSessionBox()
+    private let sessionBox = FilmCameraSessionBox()
     var session: AVCaptureSession { sessionBox.session }
 
     private let photoOutput = AVCapturePhotoOutput()
@@ -172,6 +177,7 @@ final class CameraController: NSObject, ObservableObject {
             return false
         }
         self.device = device
+        focusLocked = false
 
         if !outputsAttached {
             guard session.canAddOutput(photoOutput) else {
@@ -218,10 +224,7 @@ final class CameraController: NSObject, ObservableObject {
     /// front stills are mirrored to match the viewfinder. The video
     /// connection is deliberately pinned to 0° (the sensor's native landscape
     /// buffers): the preview shader rotates 90° clockwise and mirrors on its
-    /// own. Rotating the preview connection proved unreliable for the front
-    /// camera — the connection re-created by a flip on a running session
-    /// silently stayed at 0°, which is what left the selfie viewfinder
-    /// sideways.
+    /// own.
     private func applyConnectionOrientation() {
         if let photo = photoOutput.connection(with: .video) {
             if photo.isVideoRotationAngleSupported(90) {
@@ -341,17 +344,17 @@ final class CameraController: NSObject, ObservableObject {
         return String(format: "%.1f×", value)
     }
 
-    // MARK: - controls
+    // MARK: - viewfinder look
 
     /// Pick the film the viewfinder previews. The analytic table is baked
     /// here (a few milliseconds) so the viewfinder changes immediately; the
     /// screen replaces it with the engine-baked cube as soon as it is ready.
     func setPreviewFilm(_ stock: Stock?) {
         guard let stock else {
-            renderer.updateLUT(cube: nil, size: FilmPreviewLUT.dimension)
+            renderer.updateLUT(cube: nil, size: FilmLookTable.dimension)
             return
         }
-        renderer.updateLUT(cube: FilmPreviewLUT.cube(for: stock), size: FilmPreviewLUT.dimension)
+        renderer.updateLUT(cube: FilmLookTable.cube(for: stock), size: FilmLookTable.dimension)
     }
 
     /// Replace the viewfinder LUT with a cube baked by the real engine
@@ -365,6 +368,19 @@ final class CameraController: NSObject, ObservableObject {
         renderer.setLUTEnabled(previewLUTEnabled)
     }
 
+    /// Toggle the original-vs-film split compare divider.
+    func toggleSplitCompare() {
+        splitCompare.toggle()
+        renderer.setSplitCompare(splitCompare)
+    }
+
+    /// Move the split-compare divider, 0...1 across the viewfinder.
+    func setSplitFraction(_ value: CGFloat) {
+        renderer.setSplitFraction(Float(value))
+    }
+
+    // MARK: - controls
+
     func cycleFlash() {
         guard hasFlash else { return }
         flash = flash.next
@@ -373,7 +389,8 @@ final class CameraController: NSObject, ObservableObject {
     func cycleTimer() {
         switch timerSeconds {
         case 0: timerSeconds = 3
-        case 3: timerSeconds = 10
+        case 3: timerSeconds = 5
+        case 5: timerSeconds = 10
         default: timerSeconds = 0
         }
     }
@@ -384,28 +401,9 @@ final class CameraController: NSObject, ObservableObject {
         applyDefaultZoom()
     }
 
-    /// Autofocus and meter at a point tapped in the viewfinder. `viewPoint`
-    /// is in the full-screen preview's coordinates; it is mapped through the
-    /// same aspect-fill crop and front-camera mirror as the preview shader,
-    /// then back into the capture device's landscape point space.
+    /// Autofocus and meter at a point tapped in the viewfinder.
     func focus(atViewPoint point: CGPoint, viewSize: CGSize) {
-        guard let device, viewSize.width > 0, viewSize.height > 0 else { return }
-        let frameAspect = max(renderer.videoAspect, 0.01)
-        let viewAspect = viewSize.width / viewSize.height
-        let uvScale: CGPoint
-        if frameAspect > viewAspect {
-            uvScale = CGPoint(x: viewAspect / frameAspect, y: 1)
-        } else {
-            uvScale = CGPoint(x: 1, y: frameAspect / viewAspect)
-        }
-        let sx = min(max(point.x / viewSize.width, 0), 1)
-        let sy = min(max(point.y / viewSize.height, 0), 1)
-        let rx = facing == .front ? 1 - sx : sx
-        let u = 0.5 + (rx - 0.5) * uvScale.x
-        let v = 0.5 + (sy - 0.5) * uvScale.y
-        // The video connection rotates the sensor's landscape frame clockwise
-        // by 90° for portrait; undo that to land on the device's own axes.
-        let devicePoint = CGPoint(x: min(max(v, 0), 1), y: min(max(1 - u, 0), 1))
+        guard let device, let devicePoint = devicePoint(fromViewPoint: point, viewSize: viewSize) else { return }
         do {
             try device.lockForConfiguration()
             if device.isFocusPointOfInterestSupported,
@@ -419,6 +417,56 @@ final class CameraController: NSObject, ObservableObject {
                 device.exposureMode = .continuousAutoExposure
             }
             device.unlockForConfiguration()
+            focusLocked = false
+        } catch {
+            return
+        }
+    }
+
+    /// AE/AF lock at the middle of the viewfinder (the lock button's action).
+    func lockFocusAndExposure() {
+        guard let device else { return }
+        let center = devicePoint(fromViewPoint: CGPoint(x: 0.5, y: 0.5),
+                                 viewSize: CGSize(width: 1, height: 1)) ?? CGPoint(x: 0.5, y: 0.5)
+        do {
+            try device.lockForConfiguration()
+            if device.isFocusPointOfInterestSupported,
+               device.isFocusModeSupported(.locked) {
+                device.focusPointOfInterest = center
+                device.focusMode = .locked
+            }
+            if device.isExposurePointOfInterestSupported,
+               device.isExposureModeSupported(.locked) {
+                device.exposurePointOfInterest = center
+                device.exposureMode = .locked
+            }
+            if device.isWhiteBalanceModeSupported(.locked) {
+                device.whiteBalanceMode = .locked
+            }
+            device.unlockForConfiguration()
+            focusLocked = true
+        } catch {
+            return
+        }
+    }
+
+    func unlockFocusAndExposure() {
+        guard let device, focusLocked else { return }
+        do {
+            try device.lockForConfiguration()
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                device.exposureMode = .continuousAutoExposure
+            }
+            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                device.whiteBalanceMode = .continuousAutoWhiteBalance
+            }
+            device.unlockForConfiguration()
+            focusLocked = false
         } catch {
             return
         }
@@ -439,6 +487,30 @@ final class CameraController: NSObject, ObservableObject {
         } else {
             activeLensID = ""
         }
+    }
+
+    /// Maps a point in the full-screen preview to the capture device's
+    /// normalized point. Mirrors the preview shader's aspect-fill crop, front
+    /// mirror and the 90° landscape→portrait relation.
+    private func devicePoint(fromViewPoint point: CGPoint, viewSize: CGSize) -> CGPoint? {
+        guard viewSize.width > 0, viewSize.height > 0 else { return nil }
+        let frameAspect = max(renderer.videoAspect, 0.01)
+        let viewAspect = viewSize.width / viewSize.height
+        let uvScale: CGPoint
+        if frameAspect > viewAspect {
+            uvScale = CGPoint(x: viewAspect / frameAspect, y: 1)
+        } else {
+            uvScale = CGPoint(x: 1, y: frameAspect / viewAspect)
+        }
+        let sx = min(max(point.x / viewSize.width, 0), 1)
+        let sy = min(max(point.y / viewSize.height, 0), 1)
+        let rx = facing == .front ? 1 - sx : sx
+        let u = 0.5 + (rx - 0.5) * uvScale.x
+        let v = 0.5 + (sy - 0.5) * uvScale.y
+        // The video connection delivers the sensor's landscape frame; the
+        // shader rotates it 90° clockwise for portrait. Undo that to land on
+        // the device's own axes.
+        return CGPoint(x: min(max(v, 0), 1), y: min(max(1 - u, 0), 1))
     }
 
     private func applyRawZoom(_ raw: CGFloat, on device: AVCaptureDevice) {
@@ -510,7 +582,7 @@ final class CameraController: NSObject, ObservableObject {
 
 // MARK: - AVCapturePhotoCaptureDelegate
 
-extension CameraController: AVCapturePhotoCaptureDelegate {
+extension FilmCameraController: AVCapturePhotoCaptureDelegate {
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput,
                                  didFinishProcessingPhoto photo: AVCapturePhoto,
                                  error: Error?) {
@@ -533,14 +605,14 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
             guard let self else { return }
             let upright = Self.uprightJPEG(from: data)
             self.isCapturing = false
-            self.shot = CameraShot(data: upright)
+            self.shot = FilmShot(data: upright)
         }
     }
 }
 
 // MARK: - AVCaptureVideoDataOutputSampleBufferDelegate
 
-extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
+extension FilmCameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
     nonisolated func captureOutput(_ output: AVCaptureOutput,
                                    didOutput sampleBuffer: CMSampleBuffer,
                                    from connection: AVCaptureConnection) {

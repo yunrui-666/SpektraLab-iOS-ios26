@@ -1,20 +1,21 @@
-//  CameraPreviewRenderer.swift — the live viewfinder's Metal side.
+//  FilmViewfinderRenderer.swift — the live viewfinder's Metal side.
 //
-//  `CameraController` hands each BGRA frame from `AVCaptureVideoDataOutput`
+//  `FilmCameraController` hands each BGRA frame from `AVCaptureVideoDataOutput`
 //  to `submit(pixelBuffer:)` on the capture queue. The renderer wraps it as a
 //  Metal texture through `CVMetalTextureCache` and keeps only the newest one.
 //  `draw(in:)` runs on the main thread at the display's cadence and draws the
 //  newest frame through the selected film's 3D LUT (or straight through when
-//  the preview is turned off). All shared state sits behind `lock`.
+//  the preview is turned off, or left of the split-compare boundary). All
+//  shared state sits behind `lock`.
 
 import CoreGraphics
+import CoreVideo
 import Foundation
 import Metal
 import MetalKit
-import CoreVideo
 
-/// Layout must match `CameraPreviewUniforms` in CameraPreview.metal: 32 bytes.
-struct PreviewUniforms {
+/// Layout must match `FilmViewfinderUniforms` in FilmViewfinder.metal: 32 bytes.
+struct FilmViewfinderUniforms {
     var uvScale = SIMD2<Float>(1, 1)
     /// x: 1 when the frame is the sensor's landscape buffer and the shader
     /// has to rotate it 90° clockwise into portrait.
@@ -22,11 +23,12 @@ struct PreviewUniforms {
     var mirror: Float = 0
     var useLUT: Float = 0
     var lutSize: Float = 32
-    var padding2: Float = 0
+    /// Display-space split boundary for original-vs-film compare; < 0 = off.
+    var splitX: Float = -1
 }
 
-final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
-    private struct PreviewFrame {
+final class FilmViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
+    private struct ViewfinderFrame {
         let texture: MTLTexture
         /// Keeps the CoreVideo texture (and its pixel buffer) alive while the
         /// Metal texture is being read.
@@ -36,7 +38,7 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
     }
 
     private let lock = NSLock()
-    private var frame: PreviewFrame?
+    private var frame: ViewfinderFrame?
     private var lutTexture: MTLTexture?
     private var lutEnabled = true
     private var mirrored = false
@@ -44,6 +46,10 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
     /// True while the delivered buffers are the sensor's native landscape
     /// frames (width > height); the shader rotates them 90° clockwise.
     private var rotate90 = true
+    /// True while the split-compare divider is shown.
+    private var splitEnabled = false
+    /// Where the divider sits, 0...1 across the viewfinder.
+    private var splitFraction: Float = 0.5
     /// Width/height of the most recent frame in its upright (display)
     /// orientation, so a portrait buffer and a rotated landscape buffer both
     /// report the same thing.
@@ -71,8 +77,8 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
         if let device {
             queue = device.makeCommandQueue()
             if let library = try? device.makeDefaultLibrary(bundle: .main),
-               let vertex = library.makeFunction(name: "cameraPreviewVertex"),
-               let fragment = library.makeFunction(name: "cameraPreviewFragment") {
+               let vertex = library.makeFunction(name: "filmViewfinderVertex"),
+               let fragment = library.makeFunction(name: "filmViewfinderFragment") {
                 let descriptor = MTLRenderPipelineDescriptor()
                 descriptor.vertexFunction = vertex
                 descriptor.fragmentFunction = fragment
@@ -155,8 +161,8 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
             return
         }
         lock.lock()
-        frame = PreviewFrame(texture: texture, cvTexture: cvTexture,
-                             width: width, height: height)
+        frame = ViewfinderFrame(texture: texture, cvTexture: cvTexture,
+                                width: width, height: height)
         if width > 0, height > 0 {
             rotate90 = width > height
             videoFrameAspect = rotate90
@@ -225,6 +231,20 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
         lock.unlock()
     }
 
+    /// Toggle the original-vs-film split compare divider.
+    func setSplitCompare(_ enabled: Bool) {
+        lock.lock()
+        splitEnabled = enabled
+        lock.unlock()
+    }
+
+    /// Move the split-compare divider, 0...1 across the viewfinder.
+    func setSplitFraction(_ value: Float) {
+        lock.lock()
+        splitFraction = min(max(value, 0.05), 0.95)
+        lock.unlock()
+    }
+
     // MARK: - MTKViewDelegate
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -245,10 +265,11 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
         let mirror = mirrored
         let lutSize = self.lutSize
         let rotate90 = self.rotate90
+        let splitX: Float = splitEnabled ? splitFraction : -1
         lock.unlock()
 
         if let frame, let activeLUT {
-            var uniforms = PreviewUniforms()
+            var uniforms = FilmViewfinderUniforms()
             let viewWidth = Float(view.drawableSize.width)
             let viewHeight = Float(view.drawableSize.height)
             if viewWidth > 0, viewHeight > 0, frame.width > 0, frame.height > 0 {
@@ -269,9 +290,10 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
             uniforms.mirror = mirror ? 1 : 0
             uniforms.useLUT = useLUT ? 1 : 0
             uniforms.lutSize = lutSize
+            uniforms.splitX = splitX
 
             encoder.setRenderPipelineState(pipeline)
-            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<PreviewUniforms>.stride, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FilmViewfinderUniforms>.stride, index: 0)
             encoder.setFragmentTexture(frame.texture, index: 0)
             encoder.setFragmentTexture(activeLUT, index: 1)
             encoder.setFragmentSamplerState(cameraSampler, index: 0)
@@ -283,4 +305,26 @@ final class CameraPreviewRenderer: NSObject, MTKViewDelegate, @unchecked Sendabl
         commandBuffer.present(drawable)
         commandBuffer.commit()
     }
+}
+
+/// The live viewfinder: camera frames drawn through the selected film LUT.
+struct FilmViewfinderView: UIViewRepresentable {
+    let renderer: FilmViewfinderRenderer
+
+    func makeUIView(context: Context) -> MTKView {
+        let view = MTKView(frame: .zero, device: renderer.device)
+        view.colorPixelFormat = .bgra8Unorm
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        view.framebufferOnly = true
+        view.preferredFramesPerSecond = 30
+        view.isPaused = false
+        view.enableSetNeedsDisplay = false
+        view.delegate = renderer
+        view.backgroundColor = .black
+        view.isOpaque = true
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: MTKView, context: Context) {}
 }

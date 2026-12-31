@@ -1,26 +1,28 @@
-//  CameraScreen.swift — the in-app film camera, in the wall's design language.
+//  FilmCameraScreen.swift — the in-app film camera, in the wall's design language.
 //
-//  Core parity with the Android camera: a full-screen live viewfinder, lens
-//  stops (0.5× / 1× / 3×), pinch zoom, flash and self-timer, and the film
-//  strip along the bottom so the roll is chosen before the shutter. A shot is
-//  filed on the wall straight away (the film is remembered for the day the
-//  photo is opened); tapping the viewfinder focuses and meters there.
+//  A TRED-style shooting surface: full-bleed live viewfinder through the
+//  chosen film's LUT, lens stops (0.5× / 1× / 3×) with pinch zoom, flash,
+//  self-timer (3 / 5 / 10 s), tap-to-focus, an AE/AF lock, an electronic
+//  horizon level and an original-vs-film split compare. The film strip sits
+//  along the bottom so the roll is chosen before the shutter; a shot is filed
+//  on the wall straight away and opens in the darkroom.
 
 import AVFoundation
-import MetalKit
 import SwiftUI
 import UIKit
 
-struct CameraScreen: View {
+struct FilmCameraScreen: View {
     var onClose: (() -> Void)? = nil
     @EnvironmentObject private var model: ViewModel
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var camera = CameraController()
+    @StateObject private var camera = FilmCameraController()
+    @StateObject private var horizon = HorizonLevelSensor()
     @State private var selectedFilm = ""
     @State private var pinchAnchor: CGFloat?
     @State private var focusReticle: FocusReticle?
     @State private var bakeTask: Task<Void, Never>?
     @State private var previewCalibrating = false
+    @State private var splitFraction: CGFloat = 0.5
 
     private struct FocusReticle: Equatable {
         let id: UUID
@@ -29,9 +31,9 @@ struct CameraScreen: View {
 
     var body: some View {
         ZStack {
-            Color.labInk.ignoresSafeArea()
+            Color.black.ignoresSafeArea()
 
-            CameraPreviewView(renderer: camera.renderer)
+            FilmViewfinderView(renderer: camera.renderer)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
 
@@ -62,6 +64,12 @@ struct CameraScreen: View {
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
+
+            if camera.splitCompare {
+                splitCompareOverlay
+            }
+
+            horizonLevel
 
             VStack(spacing: 0) {
                 topBar
@@ -97,6 +105,7 @@ struct CameraScreen: View {
             if selectedFilm.isEmpty { selectedFilm = model.filmStock }
             applyPreviewFilm(selectedFilm)
             camera.start()
+            horizon.start()
         }
         .onChange(of: selectedFilm) { oldFilm, film in
             // The `.task` assignment from "" is handled by the task itself.
@@ -107,6 +116,7 @@ struct CameraScreen: View {
             bakeTask?.cancel()
             bakeTask = nil
             focusReticle = nil
+            horizon.stop()
             camera.stop()
         }
         .onChange(of: camera.shot) { _, shot in
@@ -117,6 +127,9 @@ struct CameraScreen: View {
             Task { @MainActor in
                 await model.importCapturedPhoto(data: shot.data, filmStock: film)
             }
+        }
+        .onChange(of: camera.splitCompare) { _, on in
+            if on { camera.setSplitFraction(splitFraction) }
         }
     }
 
@@ -164,11 +177,11 @@ struct CameraScreen: View {
     // MARK: - top bar
 
     private var topBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             roundButton(systemName: "xmark", label: "关闭相机") { closeCamera() }
             Spacer(minLength: 0)
             if camera.hasFlash {
-                statePill(title: "闪光·\(camera.flash.title)",
+                statePill(title: camera.flash == .off ? "闪光" : camera.flash.title,
                           systemName: camera.flash == .off ? "bolt.slash.fill" : "bolt.fill",
                           active: camera.flash != .off) {
                     camera.cycleFlash()
@@ -179,14 +192,30 @@ struct CameraScreen: View {
                       active: camera.timerSeconds > 0) {
                 camera.cycleTimer()
             }
-            statePill(title: "胶片预览",
-                      systemName: "camera.filters",
-                      active: camera.previewLUTEnabled) {
+            roundToggle(systemName: camera.focusLocked ? "lock.fill" : "lock.open",
+                        active: camera.focusLocked,
+                        label: camera.focusLocked ? "解除 AE/AF 锁定" : "AE/AF 锁定") {
+                if camera.focusLocked {
+                    camera.unlockFocusAndExposure()
+                } else {
+                    camera.lockFocusAndExposure()
+                }
+            }
+            roundToggle(systemName: "rectangle.lefthalf.filled",
+                        active: camera.splitCompare,
+                        label: "原片对比") {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    camera.toggleSplitCompare()
+                }
+            }
+            roundToggle(systemName: "camera.filters",
+                        active: camera.previewLUTEnabled,
+                        label: "胶片预览") {
                 camera.togglePreviewLUT()
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.top, 10)
     }
 
@@ -194,12 +223,31 @@ struct CameraScreen: View {
                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Color.labCream)
-                .frame(width: 42, height: 42)
+                .frame(width: 40, height: 40)
                 .background(Color.black.opacity(0.42), in: Circle())
                 .overlay {
                     Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func roundToggle(systemName: String, active: Bool, label: String,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(active ? Color.labRed : Color.labCream.opacity(0.92))
+                .frame(width: 40, height: 40)
+                .background(Color.black.opacity(0.42), in: Circle())
+                .overlay {
+                    Circle().strokeBorder(active ? Color.labRed.opacity(0.75)
+                                                 : Color.white.opacity(0.22),
+                                         lineWidth: 1)
                 }
                 .contentShape(Circle())
         }
@@ -219,7 +267,7 @@ struct CameraScreen: View {
                     .fixedSize()
             }
             .foregroundStyle(active ? Color.labRed : Color.labCream.opacity(0.92))
-            .padding(.horizontal, 13)
+            .padding(.horizontal, 11)
             .frame(height: 38)
             .background(Color.black.opacity(0.42), in: Capsule())
             .overlay {
@@ -233,10 +281,91 @@ struct CameraScreen: View {
         .accessibilityLabel(title)
     }
 
+    // MARK: - horizon level
+
+    private var horizonLevel: some View {
+        GeometryReader { geo in
+            let width = min(geo.size.width * 0.40, 168)
+            let tilt = horizon.tilt
+            // Keep the guide hidden when the phone is nowhere near upright —
+            // a line spinning at steep angles is just noise.
+            let visible = abs(tilt) < 14
+            ZStack {
+                Rectangle()
+                    .fill(Color.white.opacity(0.55))
+                    .frame(width: 1, height: 9)
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(horizon.isLevel
+                          ? Color(red: 1.0, green: 0.83, blue: 0.36)
+                          : Color.white.opacity(0.42))
+                    .frame(width: width, height: horizon.isLevel ? 2 : 1.4)
+                    .rotationEffect(.degrees(tilt))
+            }
+            .opacity(visible ? (horizon.isLevel ? 0.95 : 0.5) : 0)
+            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+            .animation(.easeOut(duration: 0.12), value: horizon.isLevel)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .zIndex(6)
+    }
+
+    // MARK: - split compare
+
+    private var splitCompareOverlay: some View {
+        GeometryReader { geo in
+            let x = splitFraction * geo.size.width
+            ZStack(alignment: .topLeading) {
+                Path { path in
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: geo.size.height))
+                }
+                .stroke(Color.white.opacity(0.92), lineWidth: 1.2)
+
+                // Drag handle at the middle of the divider.
+                Circle()
+                    .fill(Color.white.opacity(0.95))
+                    .frame(width: 22, height: 22)
+                    .overlay {
+                        Image(systemName: "arrow.left.and.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Color.black.opacity(0.7))
+                    }
+                    .position(x: x, y: geo.size.height * 0.52)
+
+                Text("原片")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(Color.black.opacity(0.45), in: Capsule())
+                    .position(x: geo.size.width * 0.14, y: 92)
+                Text("胶片")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(Color.black.opacity(0.45), in: Capsule())
+                    .position(x: geo.size.width * 0.86, y: 92)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let f = min(max(value.location.x / max(geo.size.width, 1), 0.05), 0.95)
+                        splitFraction = f
+                        camera.setSplitFraction(f)
+                    }
+            )
+        }
+        .ignoresSafeArea()
+        .zIndex(4)
+    }
+
     // MARK: - bottom deck
 
     private var bottomDeck: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             if camera.lensStops.count > 1 {
                 lensPicker
             }
@@ -244,7 +373,7 @@ struct CameraScreen: View {
             shutterRow
         }
         .padding(.horizontal, 12)
-        .padding(.bottom, 16)
+        .padding(.bottom, 14)
     }
 
     private var lensPicker: some View {
@@ -257,7 +386,7 @@ struct CameraScreen: View {
                         .font(.system(size: 12, weight: .bold))
                         .monospacedDigit()
                         .foregroundStyle(camera.activeLensID == stop.id ? Color.labInk : Color.labCream.opacity(0.88))
-                        .frame(width: 46, height: 32)
+                        .frame(width: 46, height: 30)
                         .background(camera.activeLensID == stop.id ? Color.labCream : Color.clear,
                                     in: Capsule())
                         .contentShape(Capsule())
@@ -500,26 +629,4 @@ private struct FocusReticleView: View {
             withAnimation(.easeOut(duration: 0.18)) { scale = 1.0 }
         }
     }
-}
-
-/// The live viewfinder: camera frames drawn through the selected film LUT.
-struct CameraPreviewView: UIViewRepresentable {
-    let renderer: CameraPreviewRenderer
-
-    func makeUIView(context: Context) -> MTKView {
-        let view = MTKView(frame: .zero, device: renderer.device)
-        view.colorPixelFormat = .bgra8Unorm
-        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        view.framebufferOnly = true
-        view.preferredFramesPerSecond = 30
-        view.isPaused = false
-        view.enableSetNeedsDisplay = false
-        view.delegate = renderer
-        view.backgroundColor = .black
-        view.isOpaque = true
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ uiView: MTKView, context: Context) {}
 }

@@ -102,7 +102,7 @@ enum PreviewLUTBaker {
 
     /// Sample the centre of every patch of a developed chart into an
     /// interleaved RGBA half-float 17³ cube (r fastest, then g, then b),
-    /// ready for `CameraPreviewRenderer.updateLUT(cube:size:)`.
+    /// ready for `FilmViewfinderRenderer.updateLUT(cube:size:)`.
     static func extractCube(from cgImage: CGImage) -> [Float16]? {
         let w = cgImage.width
         let h = cgImage.height

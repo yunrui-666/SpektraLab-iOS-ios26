@@ -147,7 +147,7 @@ struct PhotoLibraryView: View {
             Task { @MainActor in await model.importFiles(from: urls) }
         }
         .fullScreenCover(isPresented: $showingCamera) {
-            CameraScreen(onClose: { showingCamera = false })
+            FilmCameraScreen(onClose: { showingCamera = false })
                 .environmentObject(model)
         }
         .sheet(isPresented: $showingSettings) {
@@ -227,7 +227,7 @@ struct PhotoLibraryView: View {
                     }
 
                     if !selecting {
-                        if CameraController.isAvailable {
+                        if FilmCameraController.isAvailable {
                             Button {
                                 showingCamera = true
                             } label: {
@@ -781,7 +781,7 @@ struct PhotoLibraryView: View {
             }
 
             VStack(spacing: 10) {
-                if CameraController.isAvailable {
+                if FilmCameraController.isAvailable {
                     Button {
                         showingCamera = true
                     } label: {
