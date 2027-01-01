@@ -283,6 +283,9 @@ final class FilmCameraController: NSObject, ObservableObject {
     private var livePhotoData: Data?
     private var liveMovieURL: URL?
     private var liveCaptureActive = false
+    /// The Live Photo still's graded JPEG, started as soon as the photo
+    /// lands so it bakes while AVFoundation is still finishing the movie.
+    private var liveStillTask: Task<Data, Never>?
 
     /// The viewfinder's Metal renderer. Kept nonisolated so the capture queue
     /// can hand it frames; all state inside it is behind a lock.
@@ -1280,6 +1283,7 @@ final class FilmCameraController: NSObject, ObservableObject {
                 .appendingPathComponent("Live-\(UUID().uuidString).mov")
             livePhotoData = nil
             liveMovieURL = nil
+            liveStillTask = nil
             liveCaptureActive = true
             captureOnePhoto(liveMovieURL: movieURL)
             return
@@ -1320,6 +1324,13 @@ final class FilmCameraController: NSObject, ObservableObject {
     // MARK: - Live Photo pairing
 
     private func handleLivePhoto(data: Data) {
+        // Grading the 12-megapixel still takes a few hundred milliseconds;
+        // start it now, while the paired movie is still being finished, so
+        // the two never run one after the other.
+        let bake = currentStillBake
+        liveStillTask = Task.detached(priority: .userInitiated) {
+            Self.bakedLookStill(data, bake: bake)
+        }
         livePhotoData = data
         finishLivePhotoIfReady()
     }
@@ -1330,6 +1341,8 @@ final class FilmCameraController: NSObject, ObservableObject {
             liveCaptureActive = false
             livePhotoData = nil
             liveMovieURL = nil
+            liveStillTask?.cancel()
+            liveStillTask = nil
             isCapturing = false
             flashNotice("实况照片拍摄失败")
             return
@@ -1339,10 +1352,12 @@ final class FilmCameraController: NSObject, ObservableObject {
         livePhotoData = nil
         liveMovieURL = nil
         isCapturing = false
-        // Snapshot the look now; the bake runs concurrently with the movie
-        // grade below, both off the main actor.
+        // The still was already being graded since it arrived; only the movie
+        // is left, and it grades on its own context in parallel with the last
+        // of the still bake.
         let look = currentMovieLook()
-        let bake = currentStillBake
+        let stillTask = liveStillTask
+        liveStillTask = nil
         flashNotice("正在保存实况…")
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1351,11 +1366,8 @@ final class FilmCameraController: NSObject, ObservableObject {
             // survive, so `MovieGrade` copies those tracks across. If grading
             // is skipped or fails the original movie is filed, keeping the
             // Live Photo valid.
-            async let stillData: Data = Task.detached(priority: .userInitiated) {
-                Self.bakedLookStill(photo, bake: bake)
-            }.value
             async let gradedURL: URL? = MovieGrade.grade(source: movie, look: look)
-            let still = await stillData
+            let still = await stillTask?.value ?? photo
             let video = (await gradedURL) ?? movie
             do {
                 try await PhotoLibrary.saveLivePhoto(photo: still, video: video)

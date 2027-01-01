@@ -138,11 +138,11 @@ enum MovieGrade {
         let sourceWidth = Int(natural.width.rounded())
         let sourceHeight = Int(natural.height.rounded())
         guard sourceWidth > 0, sourceHeight > 0 else { return false }
-        // A Live Photo plays as a 3-second clip, so a long edge of 1920 is
-        // plenty — and re-encoding a 4K/60 movie frame by frame is what made
-        // Live Photo saves feel slow. Center the downscale on the even sizes
-        // HEVC encoders want.
-        let maxLongEdge = 1920
+        // A Live Photo plays as a 3-second clip, so a long edge of 1280 is
+        // plenty — re-encoding a 4K movie frame by frame was what made Live
+        // Photo saves feel slow. Center the downscale on the even sizes HEVC
+        // encoders want.
+        let maxLongEdge = 1280
         var width = sourceWidth
         var height = sourceHeight
         if max(sourceWidth, sourceHeight) > maxLongEdge {
@@ -152,7 +152,7 @@ enum MovieGrade {
         }
         let scaleX = CGFloat(width) / CGFloat(sourceWidth)
         let scaleY = CGFloat(height) / CGFloat(sourceHeight)
-        let bitrate = max(width * height * 5, 5_000_000)
+        let bitrate = max(width * height * 4, 3_500_000)
         let videoWriteSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: width,
@@ -216,6 +216,13 @@ enum MovieGrade {
         }
 
         let cubeData = look.cube.flatMap { rgbaCubeData($0, size: look.cubeSize) }
+        // A private context for the movie keeps its render queue from
+        // serialising behind the still bake on the shared `PostGrade.context`.
+        let movieContext = CIContext(options: [
+            .workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            .outputColorSpace: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            .cacheIntermediates: false,
+        ])
 
         var videoSample = videoOut.copyNextSampleBuffer()
         var audioSample = audioOut?.copyNextSampleBuffer()
@@ -229,7 +236,7 @@ enum MovieGrade {
                 if let imageBuffer = CMSampleBufferGetImageBuffer(sample) {
                     let pts = CMSampleBufferGetPresentationTimeStamp(sample)
                     guard let graded = render(imageBuffer, look: look, cubeData: cubeData, pool: pool,
-                                              scaleX: scaleX, scaleY: scaleY),
+                                              scaleX: scaleX, scaleY: scaleY, context: movieContext),
                           adaptor.append(graded, withPresentationTime: pts) else {
                         ok = false
                         break
@@ -297,7 +304,8 @@ enum MovieGrade {
 
     private static func render(_ buffer: CVPixelBuffer, look: Look, cubeData: Data?,
                                pool: CVPixelBufferPool,
-                               scaleX: CGFloat, scaleY: CGFloat) -> CVPixelBuffer? {
+                               scaleX: CGFloat, scaleY: CGFloat,
+                               context: CIContext) -> CVPixelBuffer? {
         var image = CIImage(cvPixelBuffer: buffer)
         if look.hasWhiteBalance, let filter = CIFilter(name: "CIColorMatrix") {
             let g = look.gains
@@ -326,8 +334,8 @@ enum MovieGrade {
         let bounds = CGRect(x: 0, y: 0,
                             width: CVPixelBufferGetWidth(pixel),
                             height: CVPixelBufferGetHeight(pixel))
-        PostGrade.context.render(image, to: pixel, bounds: bounds,
-                                 colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        context.render(image, to: pixel, bounds: bounds,
+                       colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
         return pixel
     }
 

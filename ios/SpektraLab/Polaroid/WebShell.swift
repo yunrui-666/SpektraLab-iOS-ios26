@@ -53,6 +53,10 @@ final class PolaroidWebController: UIViewController, WKNavigationDelegate,
     private var toastLabel: UILabel?
     private var toastWork: DispatchWorkItem?
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    private var webTop: NSLayoutConstraint?
+    private var webBottom: NSLayoutConstraint?
+    private var webLeft: NSLayoutConstraint?
+    private var webRight: NSLayoutConstraint?
 
     init(startURL: URL, allowedHost: String) {
         self.startURL = startURL
@@ -94,14 +98,30 @@ final class PolaroidWebController: UIViewController, WKNavigationDelegate,
         web.backgroundColor = bg
         web.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(web)
-        NSLayoutConstraint.activate([
-            web.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            web.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            web.topAnchor.constraint(equalTo: view.topAnchor),
-            web.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
+        let left = web.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        let right = web.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        let top = web.topAnchor.constraint(equalTo: view.topAnchor)
+        let bottom = web.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        NSLayoutConstraint.activate([left, right, top, bottom])
+        webLeft = left
+        webRight = right
+        webTop = top
+        webBottom = bottom
         webView = web
         web.load(URLRequest(url: startURL))
+    }
+
+    /// The page relies on CSS `env(safe-area-inset-*)`, which does not pick
+    /// up the notch inside a SwiftUI-hosted WKWebView. Keep the web content
+    /// itself inside the window's safe area instead; whatever shows around
+    /// it is filled with the page's own background colour, reported from JS.
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let safe = view.window?.safeAreaInsets ?? view.safeAreaInsets
+        webTop?.constant = max(safe.top, 0)
+        webBottom?.constant = -max(safe.bottom, 0)
+        webLeft?.constant = max(safe.left, 0)
+        webRight?.constant = -max(safe.right, 0)
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
@@ -140,9 +160,28 @@ final class PolaroidWebController: UIViewController, WKNavigationDelegate,
             saveExport(data: data, fileName: fileName, mime: mime)
         case "pickFile":
             presentLegacyPicker()
+        case "chrome":
+            if let color = Self.cssColor(text) {
+                view.backgroundColor = color
+                webView?.backgroundColor = color
+            }
         default:
             break
         }
+    }
+
+    private static func cssColor(_ css: String) -> UIColor? {
+        let digits = css
+            .replacingOccurrences(of: "rgba(", with: "")
+            .replacingOccurrences(of: "rgb(", with: "")
+            .replacingOccurrences(of: ")", with: "")
+            .split(separator: ",")
+            .compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard digits.count >= 3 else { return nil }
+        return UIColor(red: CGFloat(digits[0] / 255),
+                       green: CGFloat(digits[1] / 255),
+                       blue: CGFloat(digits[2] / 255),
+                       alpha: 1)
     }
 
     private func saveExport(data: Data, fileName: String, mime: String) {
@@ -723,6 +762,125 @@ extension PolaroidWebController {
           }).catch(function () { post('toast', { text: '保存失败' }); });
         } catch (e) { post('toast', { text: '保存失败' }); }
       }, true);
+
+      // --- native layout helpers: reserve space for the shell's own back
+      // arrow so the site's top bars never sit under it.
+      (function () {
+        function installStyle() {
+          if (document.getElementById('polaroid-native-style')) { return; }
+          var st = document.createElement('style');
+          st.id = 'polaroid-native-style';
+          st.textContent =
+            '.finderBar{padding-left:58px !important;box-sizing:border-box}' +
+            '#bar{padding-left:48px !important;box-sizing:border-box}';
+          (document.head || document.documentElement).appendChild(st);
+        }
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', installStyle);
+        } else { installStyle(); }
+      })();
+
+      // --- report the page's own background colour at the top edge so the
+      // native strips in the status-bar / home-indicator area blend in.
+      var lastChrome = '';
+      function reportChrome() {
+        try {
+          var el = document.elementFromPoint(Math.round(window.innerWidth / 2), 2);
+          var color = 'rgb(245, 245, 242)';
+          while (el) {
+            var bg = getComputedStyle(el).backgroundColor;
+            if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') { color = bg; break; }
+            el = el.parentElement;
+          }
+          if (color !== lastChrome) { lastChrome = color; post('chrome', { text: color }); }
+        } catch (e) {}
+      }
+      setInterval(reportChrome, 500);
+      window.addEventListener('load', reportChrome);
+
+      // --- remember the last lens (front / rear) picked in the practice
+      // camera: the next time the finder opens the site's own toggle is
+      // flipped once so its labels stay in sync with the live stream.
+      var FACING_KEY = 'polaroid.cameraFacing.v1';
+      function readFacing() {
+        try {
+          var v = localStorage.getItem(FACING_KEY);
+          return (v === 'user' || v === 'environment') ? v : null;
+        } catch (e) { return null; }
+      }
+      function writeFacing(v) {
+        try { if (v === 'user' || v === 'environment') { localStorage.setItem(FACING_KEY, v); } } catch (e) {}
+      }
+      function reqFacing(video) {
+        if (!video) { return null; }
+        if (typeof video === 'string') { return (video === 'user' || video === 'environment') ? video : null; }
+        var fm = video.facingMode;
+        if (!fm) { return null; }
+        var v = (typeof fm === 'string') ? fm : (fm.exact || fm.ideal || null);
+        return (v === 'user' || v === 'environment') ? v : null;
+      }
+      function streamFacing(stream) {
+        try {
+          var t = stream && stream.getVideoTracks && stream.getVideoTracks()[0];
+          if (!t) { return null; }
+          var s = t.getSettings ? t.getSettings() : {};
+          if (s.facingMode === 'user' || s.facingMode === 'environment') { return s.facingMode; }
+          var l = t.label || '';
+          if (/前置|前面|front|facetime|selfie|user/i.test(l)) { return 'user'; }
+          if (/后置|後置|背面|rear|back|environment/i.test(l)) { return 'environment'; }
+        } catch (e) {}
+        return null;
+      }
+      var autoApplyPending = readFacing() === 'user';
+      try {
+        var md2 = navigator.mediaDevices;
+        var gum2 = md2 && md2.getUserMedia ? md2.getUserMedia.bind(md2) : null;
+        if (gum2) {
+          md2.getUserMedia = function (constraints) {
+            var c = constraints || {};
+            var wanted = reqFacing(c.video);
+            return gum2(c).then(function (stream) {
+              var actual = streamFacing(stream) || wanted;
+              if (actual === 'user') {
+                writeFacing('user');
+                autoApplyPending = false;
+              } else if (actual === 'environment' && !autoApplyPending) {
+                writeFacing('environment');
+              }
+              return stream;
+            });
+          };
+        }
+      } catch (e) {}
+      var finderWasOpen = false;
+      function watchFinderSession() {
+        var open = !!document.querySelector('.finderScreen');
+        if (open && !finderWasOpen) { autoApplyPending = readFacing() === 'user'; }
+        finderWasOpen = open;
+      }
+      try {
+        new MutationObserver(watchFinderSession).observe(document.documentElement,
+          { childList: true, subtree: true });
+      } catch (e) {}
+      function maybeAutoFlip() {
+        if (!autoApplyPending) { return; }
+        var scr = document.querySelector('.finderScreen');
+        if (!scr) { return; }
+        var v = scr.querySelector('video.liveSensor') || scr.querySelector('video');
+        if (!v || v.readyState < 2 || !v.videoWidth) { return; }
+        var f = streamFacing(v.srcObject);
+        if (!f) { return; }
+        if (f === 'user') { autoApplyPending = false; return; }
+        if (f !== 'environment') { return; }
+        var btn = scr.querySelector('.finderLibrary[data-action="practice:flip"]') ||
+                  scr.querySelector('[data-action="practice:flip"]');
+        if (!btn || btn.disabled) { return; }
+        autoApplyPending = false;
+        try { btn.click(); } catch (e) {}
+      }
+      setInterval(function () {
+        try { watchFinderSession(); maybeAutoFlip(); } catch (e) {}
+      }, 300);
     })();
     """#
 }

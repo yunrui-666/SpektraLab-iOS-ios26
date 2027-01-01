@@ -18,6 +18,126 @@ enum FolioTheme {
     static let accent = Color(red: 0.87, green: 0.72, blue: 0.47)
 }
 
+/// Light "paper on a cutting mat" theme for the Folio home and shelf pages —
+/// the 3D book covers stand on a gridded sheet with soft daylight shadows.
+enum FolioPaperTheme {
+    static let background = Color(red: 0.968, green: 0.964, blue: 0.953)
+    static let ink = Color(red: 0.105, green: 0.105, blue: 0.115)
+    static let dim = Color(red: 0.105, green: 0.105, blue: 0.115).opacity(0.46)
+}
+
+/// Slightly tilted graph-paper sheet behind the 3D books.
+struct FolioGridPaper: View {
+    var body: some View {
+        Canvas { context, size in
+            var path = Path()
+            let step: CGFloat = 26
+            var x: CGFloat = 0
+            while x <= size.width + step {
+                path.move(to: CGPoint(x: x, y: 0))
+                path.addLine(to: CGPoint(x: x, y: size.height))
+                x += step
+            }
+            var y: CGFloat = 0
+            while y <= size.height + step {
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(to: CGPoint(x: size.width, y: y))
+                y += step
+            }
+            context.stroke(path, with: .color(Color.black.opacity(0.042)), lineWidth: 0.55)
+        }
+        .background(FolioPaperTheme.background)
+    }
+}
+
+private func folioShade(_ rgb: UInt32, _ k: CGFloat) -> Color {
+    let r = min(1, max(0, CGFloat((rgb >> 16) & 0xff) / 255 * k))
+    let g = min(1, max(0, CGFloat((rgb >> 8) & 0xff) / 255 * k))
+    let b = min(1, max(0, CGFloat(rgb & 0xff) / 255 * k))
+    return Color(red: Double(r), green: Double(g), blue: Double(b))
+}
+
+/// A hardback photo book standing up in perspective: page block behind the
+/// cover, a spine on the left and a soft contact shadow on the paper.
+private struct Folio3DBook: View {
+    let book: PhotoBook
+    var width: CGFloat = 138
+
+    var body: some View {
+        let w = width
+        let h = w / 0.75
+        let spineW = max(5, w * 0.062)
+        let paperColor = book.coverPaper
+        let dark = folioShade(paperColor, 0.70)
+        let mid = folioShade(paperColor, 0.94)
+        let light = folioShade(paperColor, 1.08)
+        let angle: Double = -13
+        ZStack {
+            // Contact shadow under the standing book.
+            Ellipse()
+                .fill(Color.black.opacity(0.20))
+                .frame(width: w * 1.04, height: h * 0.105)
+                .blur(radius: 9)
+                .offset(x: w * 0.04, y: h * 0.50)
+
+            // Page block: the thick cream slab behind the cover.
+            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                .fill(LinearGradient(colors: [Color(white: 0.995), Color(white: 0.86),
+                                               Color(white: 0.965), Color(white: 0.82)],
+                                     startPoint: .top, endPoint: .bottom))
+                .frame(width: w * 0.985, height: h * 0.99)
+                .overlay(alignment: .trailing) {
+                    VStack(spacing: 1.4) {
+                        ForEach(0..<20, id: \.self) { _ in
+                            Rectangle().fill(Color.black.opacity(0.055)).frame(height: 0.5)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.trailing, 1.2)
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .stroke(Color.black.opacity(0.10), lineWidth: 0.5)
+                }
+                .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.55)
+                .offset(x: w * 0.048, y: h * 0.018)
+
+            // Spine along the left edge.
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(LinearGradient(colors: [dark, mid, dark.opacity(0.92)],
+                                     startPoint: .leading, endPoint: .trailing))
+                .frame(width: spineW, height: h * 0.992)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .stroke(Color.black.opacity(0.16), lineWidth: 0.4)
+                }
+                .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.55)
+                .offset(x: -(w / 2) - spineW * 0.20, y: h * 0.010)
+
+            // Front cover artwork.
+            FolioThumb(book: book, index: 0, width: w * 1.9)
+                .frame(width: w, height: h)
+                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                .overlay {
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(0.20), location: 0.00),
+                        .init(color: .black.opacity(0.03), location: 0.08),
+                        .init(color: .clear, location: 0.55),
+                        .init(color: .white.opacity(0.10), location: 1.00),
+                    ], startPoint: .leading, endPoint: .trailing)
+                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .stroke(Color.black.opacity(0.12), lineWidth: 0.5)
+                }
+                .shadow(color: .black.opacity(0.30), radius: 11, x: w * 0.055, y: h * 0.055)
+                .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.55)
+        }
+        .frame(width: w + spineW + w * 0.08, height: h + h * 0.16)
+    }
+}
+
 enum FolioRoute: Equatable {
     case home, shelf, draft, editor
 }
@@ -472,7 +592,11 @@ struct FolioStudioScreen: View {
 
     var body: some View {
         ZStack {
-            FolioTheme.bg.ignoresSafeArea()
+            if studio.route == .home || studio.route == .shelf {
+                FolioGridPaper().ignoresSafeArea()
+            } else {
+                FolioTheme.bg.ignoresSafeArea()
+            }
 
             if showsCanvas {
                 FolioBookCanvas(stage: studio.stage)
@@ -536,7 +660,7 @@ struct FolioStudioScreen: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(studio.route == .home || studio.route == .shelf ? .light : .dark)
         .onAppear { studio.reload() }
         .sheet(isPresented: $studio.showPicker) {
             FolioLibraryPicker(photos: appModel.library) { ids in
@@ -634,16 +758,36 @@ private struct FolioHomeView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if let ed = featured { hero(ed) }
-                    libraryHeader
-                    filterRail
-                    grid
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .padding(.bottom, 8)
+            filterRail
+                .padding(.bottom, 2)
+            if shown.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "star")
+                        .font(.system(size: 24, weight: .light))
+                        .foregroundStyle(FolioPaperTheme.dim)
+                    Text("还没有收藏的版式")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(FolioPaperTheme.dim)
                 }
-                .padding(.bottom, 30)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
+                                        GridItem(.flexible(), spacing: 14)],
+                              spacing: 20) {
+                        ForEach(shown) { ed in
+                            editionCell(ed)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 40)
+                }
+                .scrollIndicators(.hidden)
             }
-            .scrollIndicators(.hidden)
         }
     }
 
@@ -653,108 +797,58 @@ private struct FolioHomeView: View {
                 dismiss()
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(FolioTheme.text)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(FolioPaperTheme.ink)
                     .frame(width: 38, height: 38)
-                    .background(Color.white.opacity(0.07), in: Circle())
+                    .background(Color.white, in: Circle())
+                    .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 3)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("照片书")
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(FolioTheme.text)
-                Text("44 套印艺版式 · 写实 3D 翻页")
-                    .font(.system(size: 11))
-                    .foregroundStyle(FolioTheme.dim)
-            }
-            Spacer()
-            Button {
-                studio.goShelf()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "books.vertical")
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回工具箱")
+
+            Text("Folio")
+                .font(.system(size: 31, weight: .bold, design: .serif))
+                .foregroundStyle(FolioPaperTheme.ink)
+
+            Spacer(minLength: 6)
+
+            HStack(spacing: 0) {
+                Button {
+                    autoCompose()
+                } label: {
+                    Text("自动成册")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(FolioPaperTheme.ink)
+                        .padding(.horizontal, 13)
+                        .frame(height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Rectangle()
+                    .fill(FolioPaperTheme.ink.opacity(0.14))
+                    .frame(width: 1, height: 18)
+
+                Button {
+                    studio.goShelf()
+                } label: {
                     Text(studio.books.isEmpty ? "书架" : "书架 · \(studio.books.count)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(FolioPaperTheme.ink)
+                        .padding(.horizontal, 13)
+                        .frame(height: 40)
+                        .contentShape(Rectangle())
                 }
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(FolioTheme.text)
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(Color.white.opacity(0.08), in: Capsule())
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            .background(Color.white, in: Capsule())
+            .shadow(color: .black.opacity(0.12), radius: 10, x: 0, y: 4)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
     }
 
-    private func hero(_ ed: FolioEdition) -> some View {
-        HStack(alignment: .center, spacing: 14) {
-            Button {
-                studio.open(ed.specimen(), sample: true)
-            } label: {
-                FolioThumb(book: ed.specimen(), index: 0, width: 220)
-                    .frame(width: 118, height: 158)
-                    .background(FolioTheme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .shadow(color: .black.opacity(0.5), radius: 14, x: 0, y: 8)
-            }
-            .buttonStyle(.plain)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("精选 · No.\(String(format: "%02d", ed.number))")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(FolioTheme.dim)
-                Text(ed.title)
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(FolioTheme.text)
-                    .lineLimit(1)
-                HStack(spacing: 8) {
-                    Text("\(FolioCatalog.sectionTitle(ed.section)) · \(ed.binding.title)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(FolioTheme.dim)
-                    paletteDots([ed.cover, ed.paper, ed.ink])
-                }
-                HStack(spacing: 8) {
-                    Button {
-                        studio.openDraft(ed)
-                    } label: {
-                        Text("选图成册")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(FolioTheme.bg)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background(FolioTheme.accent, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        studio.open(ed.specimen(), sample: true)
-                    } label: {
-                        Text("翻看样书")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(FolioTheme.text)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background(Color.white.opacity(0.08), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.top, 2)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-    }
-
-    private var libraryHeader: some View {
-        HStack {
-            Text("精选版式书库")
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(FolioTheme.text)
-            Spacer()
-            Text("\(shown.count) 套")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(FolioTheme.dim)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
+    private func autoCompose() {
+        guard let ed = featured else { return }
+        studio.openDraft(ed, pickNow: true)
     }
 
     private var filterRail: some View {
@@ -776,48 +870,67 @@ private struct FolioHomeView: View {
             studio.filter = key
         } label: {
             Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(on ? FolioTheme.bg : FolioTheme.text)
-                .padding(.horizontal, 14).padding(.vertical, 7)
-                .background(on ? FolioTheme.accent : Color.white.opacity(0.07), in: Capsule())
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(on ? Color.white : FolioPaperTheme.ink.opacity(0.72))
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background(on ? FolioPaperTheme.ink : Color.white.opacity(0.86), in: Capsule())
+                .overlay {
+                    Capsule().stroke(FolioPaperTheme.ink.opacity(on ? 0 : 0.10), lineWidth: 1)
+                }
         }
         .buttonStyle(.plain)
     }
 
-    private var grid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 12)], spacing: 16) {
-            ForEach(shown) { ed in
-                ZStack(alignment: .topTrailing) {
+    private func editionCell(_ ed: FolioEdition) -> some View {
+        let fav = studio.favorites.contains(ed.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                studio.openDraft(ed)
+            } label: {
+                Folio3DBook(book: ed.specimen(), width: 138)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.plain)
+
+            HStack(alignment: .top, spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(ed.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(FolioPaperTheme.ink)
+                        .lineLimit(1)
+                    Text("\(FolioCatalog.sectionTitle(ed.section)) · \(ed.binding.title)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(FolioPaperTheme.dim)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Menu {
                     Button {
                         studio.openDraft(ed)
                     } label: {
-                        VStack(spacing: 6) {
-                            FolioThumb(book: ed.specimen(), index: 0, width: 170)
-                                .frame(height: 142)
-                                .frame(maxWidth: .infinity)
-                                .background(FolioTheme.card, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            Text(ed.title)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(FolioTheme.text)
-                                .lineLimit(1)
-                        }
+                        Label("用此版式成册", systemImage: "book.closed")
                     }
-                    .buttonStyle(.plain)
+                    Button {
+                        studio.open(ed.specimen(), sample: true)
+                    } label: {
+                        Label("翻看样书", systemImage: "book.pages")
+                    }
                     Button {
                         toggleStar(ed.id)
                     } label: {
-                        Image(systemName: studio.favorites.contains(ed.id) ? "star.fill" : "star")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(studio.favorites.contains(ed.id) ? FolioTheme.accent : Color.white.opacity(0.55))
-                            .padding(6)
-                            .background(Color.black.opacity(0.35), in: Circle())
+                        Label(fav ? "取消收藏" : "收藏", systemImage: fav ? "star.slash" : "star")
                     }
-                    .buttonStyle(.plain)
-                    .padding(6)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(FolioPaperTheme.dim)
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.92), in: Circle())
+                        .shadow(color: .black.opacity(0.10), radius: 4, x: 0, y: 2)
                 }
             }
         }
-        .padding(.horizontal, 16)
     }
 
     private func toggleStar(_ id: String) {
@@ -1152,100 +1265,181 @@ private struct FolioShelfView: View {
     @ObservedObject var studio: FolioStudioModel
     let dismiss: () -> Void
 
-    private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
-
     var body: some View {
         VStack(spacing: 0) {
             header
-            if studio.books.isEmpty {
-                VStack(spacing: 14) {
-                    Image(systemName: "books.vertical")
-                        .font(.system(size: 44, weight: .light))
-                        .foregroundStyle(FolioTheme.dim)
-                    Text("还没有照片书")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(FolioTheme.text)
-                    Text("回到首页，选一套版式再添加照片，即可一键排成精装照片书。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(FolioTheme.dim)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 40)
-                    Button {
-                        studio.goHome()
-                    } label: {
-                        Text("去选版式")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(FolioTheme.bg)
-                            .padding(.horizontal, 22).padding(.vertical, 11)
-                            .background(FolioTheme.accent, in: Capsule())
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .padding(.bottom, 10)
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
+                                    GridItem(.flexible(), spacing: 14)],
+                          spacing: 22) {
+                    ForEach(studio.books) { b in
+                        bookCell(b)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.top, 4)
+                    newBookCard
                 }
-                .padding(.top, 90)
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 18) {
-                        ForEach(studio.books) { b in
-                            Button {
-                                studio.open(b)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    FolioThumb(book: b, index: 0, width: 200)
-                                        .frame(height: 210)
-                                        .frame(maxWidth: .infinity)
-                                        .background(FolioTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    Text(b.displayTitle)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(FolioTheme.text)
-                                        .lineLimit(1)
-                                    Text("\(b.pages.count) 页 · \(b.binding.title)")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(FolioTheme.dim)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    studio.delete(b)
-                                } label: {
-                                    Label("删除照片书", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 30)
-                }
-                .scrollIndicators(.hidden)
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .padding(.bottom, 40)
             }
+            .scrollIndicators(.hidden)
         }
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Button {
-                studio.goHome()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(FolioTheme.text)
-                    .frame(width: 38, height: 38)
-                    .background(Color.white.opacity(0.07), in: Circle())
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button {
+                    studio.goHome()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(FolioPaperTheme.ink)
+                        .frame(width: 38, height: 38)
+                        .background(Color.white, in: Circle())
+                        .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 3)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回 Folio 首页")
+
+                Spacer()
+
+                HStack(spacing: 0) {
+                    Button {
+                        importPhotos()
+                    } label: {
+                        Text("导入")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(FolioPaperTheme.ink)
+                            .padding(.horizontal, 14)
+                            .frame(height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Rectangle()
+                        .fill(FolioPaperTheme.ink.opacity(0.14))
+                        .frame(width: 1, height: 18)
+
+                    Button {
+                        studio.goHome()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(FolioPaperTheme.ink)
+                            .padding(.horizontal, 14)
+                            .frame(height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("新建照片书")
+                }
+                .background(Color.white, in: Capsule())
+                .shadow(color: .black.opacity(0.12), radius: 10, x: 0, y: 4)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("我的书架")
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(FolioTheme.text)
-                Text(studio.books.isEmpty ? "还没有照片书" : "\(studio.books.count) 本精装照片书 · 长按可删除")
-                    .font(.system(size: 11))
-                    .foregroundStyle(FolioTheme.dim)
-            }
-            Spacer()
+
+            Text("我的书架")
+                .font(.system(size: 30, weight: .bold))
+                .foregroundStyle(FolioPaperTheme.ink)
+
+            Text(studio.books.isEmpty
+                 ? "还没有照片书 · 点下方新建开始"
+                 : "\(studio.books.count) 本精装照片书 · 长按可管理或移除")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(FolioPaperTheme.dim)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
+    }
+
+    private func importPhotos() {
+        guard let ed = FolioCatalog.items.first(where: { studio.favorites.contains($0.id) })
+                ?? FolioCatalog.items.first else { return }
+        studio.openDraft(ed, pickNow: true)
+    }
+
+    private func bookCell(_ b: PhotoBook) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                studio.open(b)
+            } label: {
+                Folio3DBook(book: b, width: 138)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button {
+                    studio.open(b)
+                } label: {
+                    Label("打开照片书", systemImage: "book")
+                }
+                Button(role: .destructive) {
+                    studio.delete(b)
+                } label: {
+                    Label("删除照片书", systemImage: "trash")
+                }
+            }
+
+            HStack(alignment: .top, spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(b.displayTitle)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(FolioPaperTheme.ink)
+                        .lineLimit(1)
+                    Text("\(b.pages.count) 页 · \(b.binding.title)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(FolioPaperTheme.dim)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Menu {
+                    Button {
+                        studio.open(b)
+                    } label: {
+                        Label("打开照片书", systemImage: "book")
+                    }
+                    Button(role: .destructive) {
+                        studio.delete(b)
+                    } label: {
+                        Label("删除照片书", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(FolioPaperTheme.dim)
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.92), in: Circle())
+                        .shadow(color: .black.opacity(0.10), radius: 4, x: 0, y: 2)
+                }
+            }
+        }
+    }
+
+    private var newBookCard: some View {
+        Button {
+            studio.goHome()
+        } label: {
+            VStack(spacing: 6) {
+                Image(systemName: "plus")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(FolioPaperTheme.ink)
+                Text("新建照片书")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(FolioPaperTheme.ink)
+                Text("44 套版式可选")
+                    .font(.system(size: 11))
+                    .foregroundStyle(FolioPaperTheme.dim)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 190)
+            .background(Color.white.opacity(0.94), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.black.opacity(0.06), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.08), radius: 12, x: 0, y: 6)
+        }
+        .buttonStyle(.plain)
     }
 }
 

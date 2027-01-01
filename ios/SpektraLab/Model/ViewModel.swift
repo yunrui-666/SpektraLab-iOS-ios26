@@ -556,6 +556,31 @@ final class ViewModel: ObservableObject {
     /// The bytes are the print itself, so the recipe is "无效果" (原片) and no
     /// engine pass is scheduled.
     @discardableResult
+    /// Full-resolution render of the photo currently open in the editor,
+    /// handed to the GPU retoucher as its base image.
+    func retouchBaseImage() async -> CGImage? {
+        guard let id = editingPhotoID,
+              let photo = library.first(where: { $0.id == id }) else { return nil }
+        return try? await renderFullPrint(photo: photo, recipe: currentRecipe)
+    }
+
+    /// File a GPU-retouched picture on the wall as a fresh photograph.
+    func addEditedPhoto(image: UIImage, name: String) async -> Bool {
+        guard let data = image.jpegData(compressionQuality: 0.94) else {
+            libraryMessage = "修图结果为空，无法保存"
+            return false
+        }
+        do {
+            _ = try await addPhoto(data: data, name: "\(name)_\(Int(Date().timeIntervalSince1970))",
+                                   typeHint: .jpeg)
+            libraryMessage = "修图照片已保存到照片墙"
+            return true
+        } catch {
+            libraryMessage = "保存失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
     func addCompositePhoto(image: UIImage, name: String) async -> Bool {
         guard let data = image.jpegData(compressionQuality: 0.94) else {
             libraryMessage = "重曝合成为空，无法保存"

@@ -45,29 +45,19 @@ struct PolaroidLabScreen: View {
     private let accent = Color(red: 0.93, green: 0.42, blue: 0.26)
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            paper.ignoresSafeArea()
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                paper
 
-            switch store.phase {
-            case .checking:
-                status(title: "正在准备离线内容", detail: "首次启动需要下载约 224 MB 资源，之后完全离线可用")
-            case .downloading(let received, let total):
-                downloading(received: received, total: total)
-            case .ready:
-                if let url = host.localURL {
-                    WebShell(url: url, allowedHost: "127.0.0.1")
-                        .ignoresSafeArea()
-                } else if let err = host.errorText {
-                    failure(err, canRetry: false)
-                } else {
-                    status(title: "正在准备离线内容", detail: "")
-                }
-            case .failed(let message):
-                failure(message, canRetry: true)
+                content
+
+                closeButton
+                    .padding(.leading, 12)
+                    .padding(.top, max(geo.safeAreaInsets.top, 0) + 8)
             }
-
-            closeButton
+            .frame(width: geo.size.width, height: geo.size.height)
         }
+        .ignoresSafeArea()
         .preferredColorScheme(.light)
         .onAppear {
             // The site is a WebGL camera lab; free the photo-book bitmap
@@ -82,29 +72,41 @@ struct PolaroidLabScreen: View {
         }
     }
 
+    @ViewBuilder
+    private var content: some View {
+        switch store.phase {
+        case .checking:
+            status(title: "正在准备离线内容", detail: "首次启动需要下载约 224 MB 资源，之后完全离线可用")
+        case .downloading(let received, let total):
+            downloading(received: received, total: total)
+        case .ready:
+            if let url = host.localURL {
+                WebShell(url: url, allowedHost: "127.0.0.1")
+            } else if let err = host.errorText {
+                failure(err, canRetry: false)
+            } else {
+                status(title: "正在准备离线内容", detail: "")
+            }
+        case .failed(let message):
+            failure(message, canRetry: true)
+        }
+    }
+
     // MARK: - pieces
 
     /// Floating back control: the site fills the whole screen and has no
-    /// native navigation bar, so the shell draws its own exit button.
+    /// native navigation bar, so the shell draws its own arrow-only exit.
     private var closeButton: some View {
         Button(action: { onClose() }) {
-            HStack(spacing: 2) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 12, weight: .bold))
-                Text("返回")
-                    .font(.system(size: 13, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.leading, 10)
-            .padding(.trailing, 14)
-            .frame(height: 38)
-            .background(Color.black.opacity(0.56), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.28), radius: 10, x: 0, y: 4)
+            Image(systemName: "chevron.left")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(Color.black.opacity(0.56), in: Circle())
+                .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.28), radius: 10, x: 0, y: 4)
         }
         .buttonStyle(.plain)
-        .padding(.leading, 10)
-        .padding(.top, 2)
         .accessibilityLabel("返回工具箱")
     }
 

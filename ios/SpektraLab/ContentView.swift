@@ -87,6 +87,7 @@ struct EditorView: View {
     @State private var showingFilmEffects = false
     @State private var showingColorGrade = false
     @State private var showingStyleSheet = false
+    @State private var showingRetouch = false
     @State private var hiddenError: String?
     @State private var deck: Deck = .film
     @State private var immersive = false
@@ -170,6 +171,9 @@ struct EditorView: View {
         .sheet(isPresented: $showingDiagnostics) { diagnosticsSheet }
         .sheet(isPresented: $showingFilmEffects) { FilmEffectsSheet(model: model) }
         .sheet(isPresented: $showingColorGrade) { ColorGradeSheet(model: model) }
+        .fullScreenCover(isPresented: $showingRetouch) {
+            GpuRetouchScreen(model: model, onClose: { showingRetouch = false })
+        }
         .sheet(isPresented: $showingStyleSheet) {
             StyleLUTSheet(selectedID: model.styleID) { id in
                 showingStyleSheet = false
@@ -666,6 +670,31 @@ struct EditorView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("特调风格 LUT")
+
+                Button {
+                    showingRetouch = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("GPU 修图")
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Color.labCream)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background(Color.white.opacity(0.045),
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(model.renderedTexture == nil)
+                .opacity(model.renderedTexture == nil ? 0.4 : 1)
+                .accessibilityLabel("120fps GPU 修图器，8 档影调面板")
             }
         }
     }
