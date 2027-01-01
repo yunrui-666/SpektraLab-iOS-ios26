@@ -323,6 +323,17 @@ final class FilmViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sendab
         lock.unlock()
     }
 
+    /// Physical-layer strengths for the look currently in the film slot: the
+    /// engine-baked film cubes use 1/1/1; an OpenDRT direct look sets its own
+    /// grain and optical glow, with no halation.
+    func setFilmFx(grain: Float, halation: Float, glare: Float) {
+        lock.lock()
+        grainStrength = min(max(grain, 0), 2)
+        halationStrength = min(max(halation, 0), 2)
+        glareStrength = min(max(glare, 0), 2)
+        lock.unlock()
+    }
+
     // MARK: - MTKViewDelegate
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}

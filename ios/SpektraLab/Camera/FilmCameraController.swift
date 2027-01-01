@@ -25,6 +25,9 @@ struct FilmShot: Identifiable, Equatable {
     /// The style LUT picked in the camera, passed to the darkroom as a recipe
     /// (a single shot is graded there, not baked into its pixels).
     var styleID: String? = nil
+    /// An OpenDRT direct-digital profile picked in the camera. The single
+    /// shot is developed with `OpenDrtEngine.process` before it is filed.
+    var drtID: String? = nil
     /// The rest of the camera look — white balance and tilt-shift — carried
     /// to the darkroom as a recipe so a single shot is developed and graded in
     /// the same order the viewfinder showed it.
@@ -243,6 +246,8 @@ final class FilmCameraController: NSObject, ObservableObject {
     @Published private(set) var videoFrameRate: VideoFrameRate = .fps60
     /// The custom LUT style overriding the film preview, when set.
     @Published private(set) var selectedStyleID: String?
+    /// The OpenDRT direct-digital profile overriding the film preview, when set.
+    @Published private(set) var selectedDrtID: String?
     /// Tilt-shift blur strength (0 = off, 0...1).
     @Published private(set) var tiltShift: Double = 0
     /// Exposure compensation in EV, dialled after tapping the viewfinder.
@@ -585,6 +590,8 @@ final class FilmCameraController: NSObject, ObservableObject {
     /// here (a few milliseconds) so the viewfinder changes immediately; the
     /// screen replaces it with the engine-baked cube as soon as it is ready.
     func setPreviewFilm(_ stock: Stock?) {
+        selectedDrtID = nil
+        renderer.setFilmFx(grain: 1, halation: 1, glare: 1)
         guard selectedStyleID == nil else { return }
         guard let stock else {
             previewCube = nil
@@ -608,7 +615,7 @@ final class FilmCameraController: NSObject, ObservableObject {
         previewCubeSize = dimension
         previewCubeSRGB = (PreviewLUTBaker.srgbGridCube(fromLinearCube: cube, size: dimension),
                            dimension)
-        guard selectedStyleID == nil else { return }
+        guard selectedStyleID == nil, selectedDrtID == nil else { return }
         renderer.updateFilmLUT(cube: cube, size: dimension)
     }
 
@@ -639,8 +646,10 @@ final class FilmCameraController: NSObject, ObservableObject {
     /// preview LUT afterwards).
     func setStyleLUT(_ id: String?) {
         selectedStyleID = id
+        if id != nil { selectedDrtID = nil }
         guard let id, let cube = StyleLUTLibrary.shared.halfCubeRGBA(for: id) else {
             renderer.updateStyleLUT(cube: nil, size: 17)
+            renderer.setFilmFx(grain: 1, halation: 1, glare: 1)
             return
         }
         renderer.updateStyleLUT(cube: cube.data, size: cube.size)
@@ -648,6 +657,36 @@ final class FilmCameraController: NSObject, ObservableObject {
             previewLUTEnabled = true
             renderer.setLUTEnabled(true)
         }
+    }
+
+    // MARK: - OpenDRT direct-digital look
+
+    /// Point the viewfinder at one of the 33 OpenDRT direct looks (nil clears
+    /// it). The profile is baked into a 32³ linear-light cube for the 60 fps
+    /// viewfinder and an sRGB cube for stills / bursts / movies; the lens
+    /// grain and bloom strengths follow the profile.
+    func setOpenDrtLook(_ id: String?) {
+        selectedDrtID = id
+        guard let id, let profile = OpenDrtEngine.profile(id) else {
+            renderer.setFilmFx(grain: 1, halation: 1, glare: 1)
+            renderer.updateFilmLUT(cube: nil, size: PreviewLUTBaker.dimension)
+            previewCube = nil
+            previewCubeSRGB = nil
+            return
+        }
+        selectedStyleID = nil
+        renderer.updateStyleLUT(cube: nil, size: 17)
+        let cubes = OpenDrtEngine.cubes(for: id)
+        previewCube = cubes.linear
+        previewCubeSize = OpenDrtEngine.dimension
+        previewCubeSRGB = (cubes.srgb, OpenDrtEngine.dimension)
+        renderer.updateFilmLUT(cube: cubes.linear, size: OpenDrtEngine.dimension)
+        if !previewLUTEnabled {
+            previewLUTEnabled = true
+            renderer.setLUTEnabled(true)
+        }
+        let fx = OpenDrtEngine.previewFx(profile)
+        renderer.setFilmFx(grain: fx.grain, halation: fx.halation, glare: fx.glare)
     }
 
     // MARK: - tilt-shift, burst
@@ -1457,6 +1496,7 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
                 // `UTType.dng` itself is iOS 18+, so resolve the raw type by identifier.
                 let rawType = UTType("com.adobe.raw-image") ?? .data
                 self.shot = FilmShot(data: raw, styleID: self.selectedStyleID,
+                                     drtID: self.selectedDrtID,
                                      grade: self.currentStillGrade(), typeHint: rawType)
             }
             return
@@ -1511,6 +1551,7 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
                     self.pendingExposureImage = nil
                     self.shot = FilmShot(data: blended ?? processed,
                                          styleID: self.selectedStyleID,
+                                         drtID: self.selectedDrtID,
                                          grade: grade,
                                          typeHint: .jpeg)
                 } else {
@@ -1520,6 +1561,7 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
             } else {
                 self.shot = FilmShot(data: processed,
                                      styleID: self.selectedStyleID,
+                                     drtID: self.selectedDrtID,
                                      grade: grade,
                                      typeHint: .jpeg)
             }

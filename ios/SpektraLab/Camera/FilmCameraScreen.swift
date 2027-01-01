@@ -31,6 +31,18 @@ struct FilmCameraScreen: View {
     @State private var pendingCaptures: [PendingCapture] = []
     @State private var captureDrainTask: Task<Void, Never>?
 
+    // M2: unified look library (直出 / 暗房 / LUT)
+    @StateObject private var lookStore = LookStore()
+    @State private var lookCategory: LookCategory = .recommended
+    @State private var lookFavoritesOnly = false
+    @State private var showLookSearch = false
+    @State private var lookQuery = ""
+    @State private var showLookLibrary = false
+
+    // Viewfinder chrome measurement, so the 3:4 card always fits the screen.
+    @State private var topBarHeight: CGFloat = 42
+    @State private var bottomDeckHeight: CGFloat = 330
+
     /// TRED's amber accent.
     private let amber = Color(red: 0.84, green: 0.66, blue: 0.33)
 
@@ -48,21 +60,29 @@ struct FilmCameraScreen: View {
 
     var body: some View {
         GeometryReader { geo in
-            let viewfinderHeight = min(geo.size.width * 4.0 / 3.0,
-                                       max(geo.size.height * 0.50, 320))
+            // The card is always exactly 3:4 (portrait), matching the 4:3
+            // sensor frame iPhone photos are captured at, so the bright-line
+            // frame and the final print share one composition.
+            let spacing: CGFloat = 8
+            let availableW = max(geo.size.width - 20, 140)
+            let chrome = topBarHeight + bottomDeckHeight + spacing * 3 + 6
+            let availableH = max(geo.size.height - chrome, 150)
+            let cardH = min(availableH, availableW * 4.0 / 3.0)
+            let cardW = cardH * 3.0 / 4.0
             ZStack {
                 Color.black.ignoresSafeArea()
-                VStack(spacing: 8) {
+                VStack(spacing: spacing) {
                     topBar
                         .padding(.horizontal, 12)
-                        .padding(.top, 4)
+                        .padding(.top, 2)
+                        .background(chromeHeightReader { topBarHeight = $0 })
                     viewfinderCard
-                        .frame(height: viewfinderHeight)
-                        .padding(.horizontal, 10)
+                        .frame(width: cardW, height: cardH)
                     Spacer(minLength: 0)
                     bottomDeck
                         .padding(.horizontal, 12)
-                        .padding(.bottom, 4)
+                        .padding(.bottom, 2)
+                        .background(chromeHeightReader { bottomDeckHeight = $0 })
                 }
                 overlayAlerts
             }
@@ -72,8 +92,15 @@ struct FilmCameraScreen: View {
         .preferredColorScheme(.dark)
         .statusBarHidden(true)
         .task {
+            lookStore.build(films: model.films)
             if selectedFilm.isEmpty { selectedFilm = model.filmStock }
-            applyPreviewFilm(selectedFilm)
+            if camera.selectedStyleID == nil && camera.selectedDrtID == nil {
+                if let saved = lookStore.selectedLookID, let item = lookStore.item(saved) {
+                    applyLook(item, remember: false)
+                } else {
+                    applyPreviewFilm(selectedFilm)
+                }
+            }
             camera.start()
             horizon.start()
         }
@@ -89,14 +116,15 @@ struct FilmCameraScreen: View {
         .onChange(of: camera.shot) { _, shot in
             guard let shot else { return }
             camera.shot = nil
-            let film = shot.styleID == nil ? selectedFilm : StockCatalog.noEffectID
+            let film = (shot.styleID == nil && shot.drtID == nil) ? selectedFilm : StockCatalog.noEffectID
             pendingCaptures.append(.still(shot, film: film))
             drainCaptures()
         }
         .onChange(of: camera.burstShots) { _, shots in
             guard let shots, !shots.isEmpty else { return }
             camera.burstShots = nil
-            let stock = camera.selectedStyleID == nil ? selectedFilm : StockCatalog.noEffectID
+            let stock = (camera.selectedStyleID == nil && camera.selectedDrtID == nil)
+                ? selectedFilm : StockCatalog.noEffectID
             pendingCaptures.append(.burst(shots.map(\.data), film: stock))
             drainCaptures()
         }
@@ -107,11 +135,26 @@ struct FilmCameraScreen: View {
             StyleLUTSheet(selectedID: camera.selectedStyleID) { id in
                 showingStyleSheet = false
                 if let id {
-                    camera.setStyleLUT(id)
+                    selectStyle(id)
                 } else {
                     selectFilm(selectedFilm)
                 }
             }
+        }
+        .sheet(isPresented: $showLookLibrary) {
+            LookLibrarySheet(store: lookStore, selectedID: currentLookID) { item in
+                applyLook(item)
+            }
+        }
+    }
+
+    /// Reports its own height so the viewfinder card can take the space that
+    /// is left without ever leaving 3:4.
+    private func chromeHeightReader(_ assign: @escaping (CGFloat) -> Void) -> some View {
+        GeometryReader { proxy in
+            Color.clear
+                .onAppear { assign(proxy.size.height) }
+                .onChange(of: proxy.size.height) { _, value in assign(value) }
         }
     }
 
@@ -492,9 +535,10 @@ struct FilmCameraScreen: View {
         GeometryReader { geo in
             let zoom = max(camera.zoomDisplay, 0.01)
             let fraction: CGFloat = min(max(0.62 / zoom, 0.28), 0.88)
-            let width = geo.size.width * fraction
-            let height = min(width * 4 / 3, geo.size.height * 0.62)
-            let center = CGPoint(x: geo.size.width / 2, y: geo.size.height * 0.46)
+            let maxWidth = min(geo.size.width * 0.92, geo.size.height * 0.92 * 3 / 4)
+            let width = min(geo.size.width * fraction, maxWidth)
+            let height = width * 4 / 3
+            let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
             let rect = CGRect(x: center.x - width / 2, y: center.y - height / 2,
                               width: width, height: height)
             ZStack {
@@ -554,7 +598,7 @@ struct FilmCameraScreen: View {
                 if showWhiteBalance {
                     whiteBalancePanel
                 } else {
-                    filmShelf
+                    lookShelf
                 }
             }
             shutterRow
@@ -678,8 +722,11 @@ struct FilmCameraScreen: View {
                 toolPill(title: "预览", active: camera.previewLUTEnabled) {
                     camera.togglePreviewLUT()
                 }
-                toolPill(title: styleLabel, active: camera.selectedStyleID != nil) {
+                toolPill(title: styleLabel, active: camera.selectedStyleID != nil || camera.selectedDrtID != nil) {
                     showingStyleSheet = true
+                }
+                toolPill(title: "卷库", active: false) {
+                    showLookLibrary = true
                 }
                 toolPill(title: camera.rawEnabled ? "RAW 开" : "RAW", active: camera.rawEnabled) {
                     camera.toggleRAW()
@@ -698,6 +745,9 @@ struct FilmCameraScreen: View {
     }
 
     private var styleLabel: String {
+        if let id = camera.selectedDrtID, let profile = OpenDrtEngine.profile(id) {
+            return profile.shortTag
+        }
         guard let id = camera.selectedStyleID,
               let style = StyleLUTLibrary.shared.styles.first(where: { $0.id == id }) else {
             return "风格库"
@@ -837,29 +887,154 @@ struct FilmCameraScreen: View {
         }
     }
 
-    // MARK: - film shelf (darkroom stocks + custom LUT styles)
+    // MARK: - unified look shelf (直出 / 暗房 / LUT)
+
+    /// The look the camera is currently showing: style wins over 直出 over film.
+    private var currentLookID: String {
+        if let styleID = camera.selectedStyleID { return "lut:\(styleID)" }
+        if let drtID = camera.selectedDrtID { return "drt:\(drtID)" }
+        return "spk:\(selectedFilm)"
+    }
+
+    private var visibleLookItems: [LookItem] {
+        lookStore.filtered(category: lookFavoritesOnly ? .all : lookCategory,
+                           engine: nil,
+                           query: showLookSearch ? lookQuery : "",
+                           favoritesOnly: lookFavoritesOnly)
+    }
+
+    private var lookShelf: some View {
+        VStack(spacing: 6) {
+            lookCategoryRow
+            filmShelf
+        }
+    }
+
+    private var lookCategoryRow: some View {
+        HStack(spacing: 6) {
+            if showLookSearch {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.55))
+                    TextField("搜索胶卷 / 直出 / LUT", text: $lookQuery)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button {
+                        lookQuery = ""
+                        showLookSearch = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(Color.white.opacity(0.08), in: Capsule())
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        categoryChip(title: "精选", active: !lookFavoritesOnly && lookCategory == .recommended) {
+                            lookFavoritesOnly = false
+                            lookCategory = .recommended
+                        }
+                        categoryChip(title: "收藏", active: lookFavoritesOnly, systemImage: "star.fill") {
+                            lookFavoritesOnly.toggle()
+                        }
+                        ForEach(LookCategory.allCases.filter { $0 != .recommended && $0 != .all }) { item in
+                            categoryChip(title: item.rawValue,
+                                         active: !lookFavoritesOnly && lookCategory == item) {
+                                lookFavoritesOnly = false
+                                lookCategory = item
+                            }
+                        }
+                        categoryChip(title: "全部", active: !lookFavoritesOnly && lookCategory == .all) {
+                            lookFavoritesOnly = false
+                            lookCategory = .all
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                }
+                Button {
+                    showLookSearch = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("搜索风格")
+                Button {
+                    showLookLibrary = true
+                } label: {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开全部卷库")
+            }
+        }
+        .frame(height: 28)
+    }
+
+    private func categoryChip(title: String, active: Bool,
+                              systemImage: String? = nil,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 8, weight: .bold))
+                }
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .foregroundStyle(active ? Color.black : Color.white.opacity(0.82))
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(active ? amber : Color.white.opacity(0.08), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
 
     private var filmShelf: some View {
         ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .bottom, spacing: 8) {
-                    ForEach([StockCatalog.noEffectStock] + model.films) { stock in
-                        filmCard(stock)
-                            .id("film:" + stock.id)
-                    }
-                    Rectangle()
-                        .fill(Color.white.opacity(0.14))
-                        .frame(width: 1, height: 58)
-                        .padding(.horizontal, 2)
-                    ForEach(StyleLUTLibrary.shared.styles) { style in
-                        styleCard(style)
-                            .id("style:" + style.id)
+            Group {
+                if visibleLookItems.isEmpty {
+                    Text(lookFavoritesOnly ? "还没有收藏，点开卷库用星标收藏喜欢的风格"
+                                           : "没有匹配的风格")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .bottom, spacing: 8) {
+                            ForEach(visibleLookItems) { item in
+                                lookCard(item)
+                                    .id(item.id)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
             }
-            .frame(height: 88)
+            .frame(height: 78)
             .background(Color.white.opacity(0.05),
                         in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay {
@@ -867,37 +1042,44 @@ struct FilmCameraScreen: View {
                     .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
             }
             .onAppear { scrollSelected(proxy) }
-            .onChange(of: selectedFilm) { _, _ in
-                withAnimation(.easeOut(duration: 0.18)) { scrollSelected(proxy) }
-            }
-            .onChange(of: camera.selectedStyleID) { _, _ in
+            .onChange(of: currentLookID) { _, _ in
                 withAnimation(.easeOut(duration: 0.18)) { scrollSelected(proxy) }
             }
         }
     }
 
     private func scrollSelected(_ proxy: ScrollViewProxy) {
-        if let style = camera.selectedStyleID {
-            proxy.scrollTo("style:" + style, anchor: .center)
-        } else if !selectedFilm.isEmpty {
-            proxy.scrollTo("film:" + selectedFilm, anchor: .center)
+        if visibleLookItems.contains(where: { $0.id == currentLookID }) {
+            proxy.scrollTo(currentLookID, anchor: .center)
         }
     }
 
-    private func filmCard(_ stock: Stock) -> some View {
-        let selected = camera.selectedStyleID == nil && selectedFilm == stock.id
-        let badge = stock.id == StockCatalog.noEffectID ? "原片" : "暗房"
+    private func lookCard(_ item: LookItem) -> some View {
+        let selected = currentLookID == item.id
+        let tint = Color(lookHex: item.accentHex) ?? amber
         return Button {
-            selectFilm(stock.id)
+            applyLook(item)
         } label: {
-            VStack(spacing: 4) {
+            VStack(spacing: 3) {
                 ZStack(alignment: .topLeading) {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color.white.opacity(selected ? 0.12 : 0.05))
-                    StockArtwork(stock: stock)
-                        .frame(width: 28, height: 36)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    Text(badge)
+                        .fill(item.stock != nil
+                              ? Color.white.opacity(selected ? 0.12 : 0.05)
+                              : tint.opacity(selected ? 0.42 : 0.20))
+                    if let stock = item.stock {
+                        StockArtwork(stock: stock)
+                            .frame(width: 25, height: 33)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        Text(item.shortTag)
+                            .font(.system(size: 10, weight: .heavy))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.55)
+                            .padding(.horizontal, 3)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    Text(item.engine.badge)
                         .font(.system(size: 7, weight: .bold))
                         .foregroundStyle(selected ? Color.black : .white.opacity(0.72))
                         .padding(.horizontal, 4)
@@ -905,13 +1087,13 @@ struct FilmCameraScreen: View {
                         .background(selected ? amber : Color.black.opacity(0.5), in: Capsule())
                         .padding(4)
                 }
-                .frame(width: 62, height: 54)
+                .frame(width: 62, height: 48)
                 .overlay {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(selected ? amber : Color.white.opacity(0.14),
                                       lineWidth: selected ? 1.6 : 1)
                 }
-                Text(shortName(stock))
+                Text(lookCardTitle(item))
                     .font(.system(size: 9, weight: selected ? .bold : .medium))
                     .foregroundStyle(selected ? Color.white : Color.white.opacity(0.55))
                     .lineLimit(1)
@@ -920,50 +1102,19 @@ struct FilmCameraScreen: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(stock.name)
+        .accessibilityLabel(item.name)
     }
 
-    private func styleCard(_ style: StyleLUTStyle) -> some View {
-        let selected = camera.selectedStyleID == style.id
-        let tint = Color(tredHex: style.accentHex) ?? amber
-        return Button {
-            selectStyle(style.id)
-        } label: {
-            VStack(spacing: 4) {
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(tint.opacity(selected ? 0.42 : 0.20))
-                    Text(String(style.shortTag.prefix(4)))
-                        .font(.system(size: 10, weight: .heavy))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    Text("LUT")
-                        .font(.system(size: 7, weight: .bold))
-                        .foregroundStyle(selected ? Color.black : .white.opacity(0.72))
-                        .padding(.horizontal, 4)
-                        .frame(height: 13)
-                        .background(selected ? amber : Color.black.opacity(0.5), in: Capsule())
-                        .padding(4)
-                }
-                .frame(width: 62, height: 54)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(selected ? amber : Color.white.opacity(0.14),
-                                      lineWidth: selected ? 1.6 : 1)
-                }
-                Text(style.name)
-                    .font(.system(size: 9, weight: selected ? .bold : .medium))
-                    .foregroundStyle(selected ? Color.white : Color.white.opacity(0.55))
-                    .lineLimit(1)
-                    .frame(width: 66)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(style.name)
+    private func lookCardTitle(_ item: LookItem) -> String {
+        if let stock = item.stock { return shortName(stock) }
+        return item.name
     }
 
     private var currentFilmName: String {
+        if let item = lookStore.item(currentLookID) {
+            if item.engine == .film && previewCalibrating { return "\(item.name) · 校准中…" }
+            return item.name
+        }
         if let styleID = camera.selectedStyleID,
            let style = StyleLUTLibrary.shared.styles.first(where: { $0.id == styleID }) {
             return style.name
@@ -1233,10 +1384,32 @@ struct FilmCameraScreen: View {
         }
     }
 
-    /// Choose a darkroom film stock; clears any custom LUT style.
+    /// Apply a unified look (直出 / 暗房 / LUT) from the shelf or the library.
+    private func applyLook(_ item: LookItem, remember: Bool = true) {
+        if remember {
+            lookStore.noteUsed(item.id)
+        }
+        switch item.engine {
+        case .drt: selectDrt(item.nativeID)
+        case .film: selectFilm(item.nativeID)
+        case .style: selectStyle(item.nativeID)
+        }
+    }
+
+    /// Choose a darkroom film stock; clears any custom LUT style / 直出 look.
     private func selectFilm(_ id: String) {
         selectedFilm = id
+        lookStore.selectedLookID = "spk:\(id)"
         applyPreviewFilm(id)
+    }
+
+    /// Choose one of the 33 OpenDRT direct looks.
+    private func selectDrt(_ id: String) {
+        bakeTask?.cancel()
+        bakeTask = nil
+        previewCalibrating = false
+        lookStore.selectedLookID = "drt:\(id)"
+        camera.setOpenDrtLook(id)
     }
 
     /// Choose one of the 22 custom LUT looks: original + style recipe.
@@ -1244,6 +1417,7 @@ struct FilmCameraScreen: View {
         bakeTask?.cancel()
         bakeTask = nil
         previewCalibrating = false
+        lookStore.selectedLookID = "lut:\(id)"
         camera.setStyleLUT(id)
     }
 
@@ -1257,12 +1431,30 @@ struct FilmCameraScreen: View {
                 }
                 switch job {
                 case .still(let shot, let film):
-                    await model.importCapturedPhoto(data: shot.data,
-                                                    filmStock: film,
-                                                    styleID: shot.styleID,
-                                                    typeHint: shot.typeHint,
-                                                    grade: shot.grade,
-                                                    openEditor: false)
+                    if let drtID = shot.drtID {
+                        let source = shot.data
+                        let kelvin = shot.grade?.kelvin
+                        let tint = shot.grade?.tint
+                        let tilt = shot.grade?.tiltShift ?? 0
+                        let processed = await Task.detached(priority: .userInitiated) {
+                            OpenDrtEngine.process(data: source, profileID: drtID,
+                                                  kelvin: kelvin, tint: tint,
+                                                  tiltShift: tilt) ?? source
+                        }.value
+                        await model.importCapturedPhoto(data: processed,
+                                                        filmStock: StockCatalog.noEffectID,
+                                                        styleID: nil,
+                                                        typeHint: shot.typeHint,
+                                                        grade: nil,
+                                                        openEditor: false)
+                    } else {
+                        await model.importCapturedPhoto(data: shot.data,
+                                                        filmStock: film,
+                                                        styleID: shot.styleID,
+                                                        typeHint: shot.typeHint,
+                                                        grade: shot.grade,
+                                                        openEditor: false)
+                    }
                 case .burst(let frames, let film):
                     await model.importBurstPhotos(frames, filmStock: film, styleID: nil)
                 }
