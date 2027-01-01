@@ -25,31 +25,54 @@ extension Color {
 }
 
 extension View {
-    /// Native Liquid Glass on Xcode 27. Older CI images do not expose the
-    /// symbol, so they compile the same layout with a material fallback.
-    nonisolated func labGlass<S: Shape>(_ active: Bool = true, in shape: S) -> some View {
-#if compiler(>=6.2) && canImport(SwiftUI, _version: 26.0)
-        glassEffect(active ? .regular : .clear, in: shape)
-#else
+    /// Shared fallback for every system before iOS 26 (and for toolchains
+    /// whose SwiftUI has no Liquid Glass): a thin material with a hairline.
+    nonisolated func labGlassFallback<S: Shape>(_ active: Bool, in shape: S) -> some View {
         background(active ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear), in: shape)
             .overlay(shape.stroke(Color.white.opacity(active ? 0.10 : 0), lineWidth: 1))
+    }
+
+    /// Native Liquid Glass on iOS 26 and later. The branch is both compiled
+    /// out on older SDKs (`#if`) and skipped at runtime on iOS 17 / 18
+    /// (`if #available`), so one binary covers iOS 17, 18, 26 and 27.
+    @ViewBuilder
+    nonisolated func labGlass<S: Shape>(_ active: Bool = true, in shape: S) -> some View {
+#if compiler(>=6.2) && canImport(SwiftUI, _version: 26.0)
+        if #available(iOS 26.0, *) {
+            glassEffect(active ? .regular : .clear, in: shape)
+        } else {
+            labGlassFallback(active, in: shape)
+        }
+#else
+        labGlassFallback(active, in: shape)
 #endif
     }
 
+    @ViewBuilder
     nonisolated func labGlassInteractive<S: Shape>(_ active: Bool = true, in shape: S) -> some View {
 #if compiler(>=6.2) && canImport(SwiftUI, _version: 26.0)
-        glassEffect(active ? .regular.interactive() : .clear, in: shape)
+        if #available(iOS 26.0, *) {
+            glassEffect(active ? .regular.interactive() : .clear, in: shape)
+        } else {
+            labGlassFallback(active, in: shape)
+        }
 #else
-        background(active ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.clear), in: shape)
-            .overlay(shape.stroke(Color.white.opacity(active ? 0.10 : 0), lineWidth: 1))
+        labGlassFallback(active, in: shape)
 #endif
     }
 
     /// A tinted glass surface. Used for the one primary action on a screen
     /// (add photos, paste a recipe), so the rest of the chrome stays neutral.
+    @ViewBuilder
     nonisolated func labGlassTint<S: Shape>(_ tint: Color, in shape: S) -> some View {
 #if compiler(>=6.2) && canImport(SwiftUI, _version: 26.0)
-        glassEffect(.regular.tint(tint).interactive(), in: shape)
+        if #available(iOS 26.0, *) {
+            glassEffect(.regular.tint(tint).interactive(), in: shape)
+        } else {
+            background(tint.opacity(0.42), in: shape)
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(shape.stroke(Color.white.opacity(0.12), lineWidth: 1))
+        }
 #else
         background(tint.opacity(0.42), in: shape)
             .background(.ultraThinMaterial, in: shape)

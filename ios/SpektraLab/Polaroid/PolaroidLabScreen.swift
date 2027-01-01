@@ -1,7 +1,8 @@
 //  PolaroidLabScreen.swift — the "拍立得" tool inside the One Photo toolbox.
-//  Bootstrap UI (one-time download of the offline site pack) and the switch
-//  to the local site once the pack is on disk. Embedded as a full-screen
-//  cover, so it carries its own floating back button.
+//  The offline site pack is bundled in the app (SiteStore reads it straight
+//  from the bundle; the download path remains only as a fallback). Embedded
+//  as a full-screen cover, so the web shell draws its own floating back
+//  arrow, shown only on the site's 机型 home screen.
 
 import SwiftUI
 
@@ -17,8 +18,13 @@ final class SiteHost: ObservableObject {
 
     func prepareServer() {
         guard server == nil, localURL == nil, store.phase == .ready else { return }
+        let packPath = store.activePackPath
+        guard !packPath.isEmpty else {
+            errorText = "离线资源不存在"
+            return
+        }
         do {
-            let s = try LocalSiteServer(entries: store.entries, packPath: store.packURL.path)
+            let s = try LocalSiteServer(entries: store.entries, packPath: packPath)
             let port = try s.start()
             server = s
             localURL = URL(string: "http://127.0.0.1:\(port)/index.html")
@@ -29,11 +35,14 @@ final class SiteHost: ObservableObject {
 }
 
 struct PolaroidLabScreen: View {
-    let onClose: () -> Void
+    /// Optional legacy hook; the screen also dismisses itself through the
+    /// environment, so both a closure and a `fullScreenCover` binding work.
+    var onClose: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
     @StateObject private var store: SiteStore
     @StateObject private var host: SiteHost
 
-    init(onClose: @escaping () -> Void = {}) {
+    init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
         let s = SiteStore.shared
         _store = StateObject(wrappedValue: s)
@@ -44,20 +53,31 @@ struct PolaroidLabScreen: View {
     private let ink = Color(red: 0.12, green: 0.12, blue: 0.13)
     private let accent = Color(red: 0.93, green: 0.42, blue: 0.26)
 
+    private var hasWebShell: Bool {
+        store.phase == .ready && host.localURL != nil
+    }
+
+    private func close() {
+        onClose?()
+        dismiss()
+    }
+
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .topLeading) {
-                paper
+        ZStack(alignment: .topLeading) {
+            paper.ignoresSafeArea()
 
-                content
+            content
 
+            // While the site is still preparing there is no web shell to
+            // draw the exit arrow, so the loading / error screen carries its
+            // own. Once the page is up the shell owns the arrow (and shows it
+            // only on the site's 机型 home screen).
+            if !hasWebShell {
                 closeButton
                     .padding(.leading, 12)
-                    .padding(.top, max(geo.safeAreaInsets.top, 0) + 8)
+                    .padding(.top, 8)
             }
-            .frame(width: geo.size.width, height: geo.size.height)
         }
-        .ignoresSafeArea()
         .preferredColorScheme(.light)
         .onAppear {
             // The site is a WebGL camera lab; free the photo-book bitmap
@@ -76,16 +96,17 @@ struct PolaroidLabScreen: View {
     private var content: some View {
         switch store.phase {
         case .checking:
-            status(title: "正在准备离线内容", detail: "首次启动需要下载约 224 MB 资源，之后完全离线可用")
+            status(title: "正在准备内容", detail: "离线资源已内置在应用里，马上就好")
         case .downloading(let received, let total):
             downloading(received: received, total: total)
         case .ready:
             if let url = host.localURL {
-                WebShell(url: url, allowedHost: "127.0.0.1")
+                WebShell(url: url, allowedHost: "127.0.0.1", onBack: { close() })
+                    .ignoresSafeArea()
             } else if let err = host.errorText {
                 failure(err, canRetry: false)
             } else {
-                status(title: "正在准备离线内容", detail: "")
+                status(title: "正在准备内容", detail: "")
             }
         case .failed(let message):
             failure(message, canRetry: true)
@@ -94,14 +115,16 @@ struct PolaroidLabScreen: View {
 
     // MARK: - pieces
 
-    /// Floating back control: the site fills the whole screen and has no
+    /// Floating back control for the loading / error states: the page has no
     /// native navigation bar, so the shell draws its own arrow-only exit.
+    /// It sits inside the safe area, clear of the status bar, so the tap
+    /// always reaches the button.
     private var closeButton: some View {
-        Button(action: { onClose() }) {
+        Button(action: { close() }) {
             Image(systemName: "chevron.left")
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(.white)
-                .frame(width: 38, height: 38)
+                .frame(width: 40, height: 40)
                 .background(Color.black.opacity(0.56), in: Circle())
                 .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.28), radius: 10, x: 0, y: 4)

@@ -33,12 +33,15 @@ import UniformTypeIdentifiers
 struct WebShell: UIViewControllerRepresentable {
     let url: URL
     let allowedHost: String
+    var onBack: (() -> Void)? = nil
 
     func makeUIViewController(context: Context) -> PolaroidWebController {
-        PolaroidWebController(startURL: url, allowedHost: allowedHost)
+        PolaroidWebController(startURL: url, allowedHost: allowedHost, onBack: onBack)
     }
 
-    func updateUIViewController(_ controller: PolaroidWebController, context: Context) {}
+    func updateUIViewController(_ controller: PolaroidWebController, context: Context) {
+        controller.onBack = onBack
+    }
 }
 
 @MainActor
@@ -57,10 +60,18 @@ final class PolaroidWebController: UIViewController, WKNavigationDelegate,
     private var webBottom: NSLayoutConstraint?
     private var webLeft: NSLayoutConstraint?
     private var webRight: NSLayoutConstraint?
+    /// Called by the floating back control.
+    var onBack: (() -> Void)?
+    /// The shell's own back control: a real UIKit button stacked above the
+    /// web view, so it is always hit-testable. It is shown only while the
+    /// page reports its 机型 home screen.
+    private var backButton: UIButton?
+    private var backVisible = false
 
-    init(startURL: URL, allowedHost: String) {
+    init(startURL: URL, allowedHost: String, onBack: (() -> Void)? = nil) {
         self.startURL = startURL
         self.allowedHost = allowedHost
+        self.onBack = onBack
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -109,6 +120,58 @@ final class PolaroidWebController: UIViewController, WKNavigationDelegate,
         webBottom = bottom
         webView = web
         web.load(URLRequest(url: startURL))
+        installBackButton()
+    }
+
+    // MARK: - floating back control
+
+    /// The page has no native navigation bar, so the shell draws its own
+    /// arrow in the top-left corner, beside the status-bar clock. It is a
+    /// UIKit button added above the web view: a SwiftUI overlay over a
+    /// `WKWebView` inside a full-screen cover did not receive taps, and a
+    /// real button here is hit-tested before the page.
+    private func installBackButton() {
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: "chevron.left",
+                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold))
+        config.baseForegroundColor = .white
+        config.contentInsets = .zero
+        let button = UIButton(configuration: config)
+        button.translatesAutoresizingMaskIntoConstraints = true
+        button.autoresizingMask = []
+        button.backgroundColor = UIColor(white: 0, alpha: 0.56)
+        button.layer.cornerRadius = 20
+        button.layer.masksToBounds = false
+        button.layer.borderColor = UIColor(white: 1, alpha: 0.16).cgColor
+        button.layer.borderWidth = 0.5
+        button.layer.shadowColor = UIColor.black.cgColor
+        button.layer.shadowOpacity = 0.28
+        button.layer.shadowRadius = 10
+        button.layer.shadowOffset = CGSize(width: 0, height: 4)
+        button.accessibilityLabel = "返回工具箱"
+        button.isHidden = true
+        button.addTarget(self, action: #selector(tapBack), for: .touchUpInside)
+        view.addSubview(button)
+        view.bringSubviewToFront(button)
+        backButton = button
+    }
+
+    @objc private func tapBack() {
+        onBack?()
+    }
+
+    private func setBackVisible(_ visible: Bool) {
+        guard backVisible != visible else { return }
+        backVisible = visible
+        guard let button = backButton else { return }
+        if visible {
+            button.isHidden = false
+            button.alpha = 0
+            UIView.animate(withDuration: 0.18) { button.alpha = 1 }
+        } else {
+            button.isHidden = true
+        }
+        view.bringSubviewToFront(button)
     }
 
     /// The page relies on CSS `env(safe-area-inset-*)`, which does not pick
@@ -122,6 +185,16 @@ final class PolaroidWebController: UIViewController, WKNavigationDelegate,
         webBottom?.constant = -max(safe.bottom, 0)
         webLeft?.constant = max(safe.left, 0)
         webRight?.constant = -max(safe.right, 0)
+        if let button = backButton {
+            // Centred on the status-bar line (left of the clock, like the
+            // reference screenshot) when there is a notch; below it otherwise.
+            let top = max(safe.top, 0)
+            let size: CGFloat = 40
+            let y = top > 24 ? max(2, (top - size) / 2) : 8
+            button.frame = CGRect(x: 12, y: y, width: size, height: size)
+            button.layer.cornerRadius = size / 2
+            view.bringSubviewToFront(button)
+        }
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
@@ -160,6 +233,10 @@ final class PolaroidWebController: UIViewController, WKNavigationDelegate,
             saveExport(data: data, fileName: fileName, mime: mime)
         case "pickFile":
             presentLegacyPicker()
+        case "screen":
+            // Shown only on the site's home screen (the machine viewer), not
+            // on the finder, result, album, notes or other sub-pages.
+            setBackVisible(text == "home")
         case "chrome":
             if let color = Self.cssColor(text) {
                 view.backgroundColor = color
@@ -763,22 +840,25 @@ extension PolaroidWebController {
         } catch (e) { post('toast', { text: '保存失败' }); }
       }, true);
 
-      // --- native layout helpers: reserve space for the shell's own back
-      // arrow so the site's top bars never sit under it.
-      (function () {
-        function installStyle() {
-          if (document.getElementById('polaroid-native-style')) { return; }
-          var st = document.createElement('style');
-          st.id = 'polaroid-native-style';
-          st.textContent =
-            '.finderBar{padding-left:58px !important;box-sizing:border-box}' +
-            '#bar{padding-left:48px !important;box-sizing:border-box}';
-          (document.head || document.documentElement).appendChild(st);
-        }
-        if (document.readyState === 'loading') {
-          document.addEventListener('DOMContentLoaded', installStyle);
-        } else { installStyle(); }
-      })();
+      // --- report which screen the single-page site is on, so the native
+      // shell only draws its back arrow on the 机型 home screen.
+      var lastScreen = '';
+      function isHomeScreen() {
+        try {
+          var nav = document.querySelector('#nav button[data-action="home"]');
+          if (!nav || nav.getAttribute('aria-current') !== 'page') { return false; }
+          if (document.querySelector('.finderScreen') ||
+              document.querySelector('.resultScreen')) { return false; }
+          if (document.body && document.body.classList.contains('sheetOpen')) { return false; }
+          if (document.querySelector('dialog[open]') || document.querySelector('#panel[open]')) { return false; }
+          return !!document.querySelector('#studio');
+        } catch (e) { return false; }
+      }
+      function reportScreen() {
+        var s = isHomeScreen() ? 'home' : 'other';
+        if (s !== lastScreen) { lastScreen = s; post('screen', { text: s }); }
+      }
+      reportScreen();
 
       // --- report the page's own background colour at the top edge so the
       // native strips in the status-bar / home-indicator area blend in.
@@ -879,7 +959,7 @@ extension PolaroidWebController {
         try { btn.click(); } catch (e) {}
       }
       setInterval(function () {
-        try { watchFinderSession(); maybeAutoFlip(); } catch (e) {}
+        try { watchFinderSession(); maybeAutoFlip(); reportScreen(); } catch (e) {}
       }, 300);
     })();
     """#

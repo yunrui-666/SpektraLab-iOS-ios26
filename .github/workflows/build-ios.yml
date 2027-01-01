@@ -212,6 +212,23 @@ jobs:
           else
             python3 tools/make-app-icon.py
           fi
+      # The 拍立得 site ships inside the app so the tool opens instantly and
+      # needs no network. It is fetched here rather than committed: the pack
+      # is ~224 MB, over GitHub's per-file limit. If the host is unreachable
+      # the build continues without it and the app falls back to downloading
+      # the pack on first launch.
+      - name: Bundle the Polaroid site
+        run: |
+          set -uo pipefail
+          base="https://123.56.13.217/download"
+          if curl -k -fsSL --retry 2 --retry-delay 4 --max-time 900 -o ios/SpektraLab/polaroid.pack "$base/polaroid.pack" \
+            && curl -k -fsSL --retry 2 --retry-delay 4 --max-time 60 -o ios/SpektraLab/polaroid.index.json "$base/polaroid.index.json"; then
+            ls -l ios/SpektraLab/polaroid.pack ios/SpektraLab/polaroid.index.json
+          else
+            echo "::warning::Polaroid site pack not fetched; the app will download it on first launch"
+            rm -f ios/SpektraLab/polaroid.pack ios/SpektraLab/polaroid.index.json
+          fi
+
       # The project file is generated from the filesystem, like the upstream
       # macOS project generates its own. Generating it here means the CI
       # builds what is on disk rather than what was committed.

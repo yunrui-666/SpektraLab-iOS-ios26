@@ -1278,15 +1278,20 @@ final class FilmCameraController: NSObject, ObservableObject {
         }
 
         liveCaptureActive = false
-        if captureMode == .live && photoOutput.isLivePhotoCaptureSupported {
-            let movieURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("Live-\(UUID().uuidString).mov")
-            livePhotoData = nil
-            liveMovieURL = nil
-            liveStillTask = nil
-            liveCaptureActive = true
-            captureOnePhoto(liveMovieURL: movieURL)
-            return
+        if captureMode == .live {
+            if photoOutput.isLivePhotoCaptureSupported {
+                let movieURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("Live-\(UUID().uuidString).mov")
+                livePhotoData = nil
+                liveMovieURL = nil
+                liveStillTask = nil
+                liveCaptureActive = true
+                captureOnePhoto(liveMovieURL: movieURL)
+                return
+            }
+            // Never fall back to a plain frame in silence: the shutter in
+            // 实况 mode always produces either a Live Photo or a clear notice.
+            flashNotice("实况暂不可用，已按普通照片保存")
         }
         captureOnePhoto()
     }
@@ -1373,7 +1378,22 @@ final class FilmCameraController: NSObject, ObservableObject {
                 try await PhotoLibrary.saveLivePhoto(photo: still, video: video)
                 self.flashNotice("实况照片已保存到相册")
             } catch {
-                self.flashNotice("实况保存失败：\(error.localizedDescription)")
+                // Photos rejects a pair whose still and movie do not share
+                // the same Live Photo identifier. The untouched capture is
+                // the safest pair, so retry with it; and if even that fails,
+                // file the graded still as an ordinary photo so the shot is
+                // never silently lost.
+                var savedPair = false
+                if still != photo || video != movie {
+                    savedPair = (try? await PhotoLibrary.saveLivePhoto(photo: photo, video: movie)) != nil
+                }
+                if savedPair {
+                    self.flashNotice("实况照片已保存到相册")
+                } else if (try? await PhotoLibrary.saveData(still, uti: UTType.jpeg.identifier)) != nil {
+                    self.flashNotice("照片已保存（实况配对失败）")
+                } else {
+                    self.flashNotice("实况保存失败：\(error.localizedDescription)")
+                }
             }
         }
     }
@@ -1586,7 +1606,35 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
             if let out = filter.outputImage { image = out }
         }
         guard let cg = PostGrade.context.createCGImage(image, from: image.extent) else { return data }
-        return jpegged(cg, like: data) ?? data
+        guard let baked = jpegged(cg, like: data) else { return data }
+        // A Live Photo is only accepted by Photos while its still carries the
+        // MakerApple asset identifier that matches the movie. Re-encoding is
+        // allowed to drop it on some systems; when the identifier did not
+        // survive, the untouched original is returned so the shot still
+        // saves as a Live Photo instead of failing outright.
+        if Self.assetIdentifier(in: data) != nil, Self.assetIdentifier(in: baked) == nil {
+            return data
+        }
+        return baked
+    }
+
+    /// The `MakerApple` dictionary an iPhone camera writes into a still,
+    /// looked up defensively across the spellings ImageIO has used.
+    nonisolated private static func makerApple(from props: [String: Any]) -> [String: Any]? {
+        for key in [kCGImagePropertyMakerAppleDictionary as String, "{MakerApple}", "MakerApple"] {
+            if let dict = props[key] as? [String: Any] { return dict }
+        }
+        return nil
+    }
+
+    /// `MakerApple` key 17: the UUID pairing a Live Photo still with its movie.
+    nonisolated private static func assetIdentifier(in data: Data) -> String? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let raw = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
+              let maker = makerApple(from: raw) else { return nil }
+        if let id = maker["17"] as? String, !id.isEmpty { return id }
+        if let n = maker["17"] as? NSNumber { return n.stringValue }
+        return nil
     }
 
     /// Half-float RGBA cube → the float32 RGBA data `CIColorCube` expects.
@@ -1602,20 +1650,24 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
     /// dictionary (EXIF, TIFF, MakerApple…), so identifiers survive.
     nonisolated private static func jpegged(_ image: CGImage, like source: Data) -> Data? {
         guard let src = CGImageSourceCreateWithData(source as CFData, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else {
-            return UIImage(cgImage: image).jpegData(compressionQuality: 0.95)
+              let rawProps = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] else {
+            return nil
         }
-        var out = props
-        out[kCGImagePropertyOrientation] = 1
+        var out: [String: Any] = rawProps
+        out[kCGImagePropertyOrientation as String] = 1
+        // The MakerApple block carries the Live Photo asset identifier that
+        // pairs the still with its movie; write it back explicitly rather
+        // than trusting the property dictionary to round-trip it.
+        if let maker = makerApple(from: rawProps) {
+            out[kCGImagePropertyMakerAppleDictionary as String] = maker
+        }
         let buffer = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(buffer as CFMutableData,
                                                           UTType.jpeg.identifier as CFString, 1, nil) else {
-            return UIImage(cgImage: image).jpegData(compressionQuality: 0.95)
+            return nil
         }
         CGImageDestinationAddImage(dest, image, out as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else {
-            return UIImage(cgImage: image).jpegData(compressionQuality: 0.95)
-        }
+        guard CGImageDestinationFinalize(dest) else { return nil }
         return buffer as Data
     }
 

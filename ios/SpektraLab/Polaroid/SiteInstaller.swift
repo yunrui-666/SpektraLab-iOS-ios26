@@ -38,6 +38,10 @@ final class SiteStore: NSObject, ObservableObject, URLSessionDownloadDelegate, @
 
     @Published private(set) var phase: Phase = .checking
     private(set) var entries: [String: SiteEntry] = [:]
+    /// The pack the local server should serve: the copy inside the app bundle
+    /// when the site shipped with the app, otherwise the downloaded copy in
+    /// Application Support.
+    private(set) var activePackPath = ""
     let dir: URL
 
     private enum Kind { case index, pack }
@@ -74,6 +78,15 @@ final class SiteStore: NSObject, ObservableObject, URLSessionDownloadDelegate, @
     private func begin() {
         phase = .checking
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Local first: the site shell and its assets are inside the app, so
+        // the tool opens offline and instantly. Anything downloaded by an
+        // older build is a stale duplicate now and is removed.
+        if loadBundled() {
+            try? FileManager.default.removeItem(at: indexURL)
+            try? FileManager.default.removeItem(at: packURL)
+            phase = .ready
+            return
+        }
         if loadExisting() {
             phase = .ready
             return
@@ -118,15 +131,16 @@ final class SiteStore: NSObject, ObservableObject, URLSessionDownloadDelegate, @
         task.resume()
     }
 
-    private func loadExisting() -> Bool {
-        guard let data = try? Data(contentsOf: indexURL),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              (json["rev"] as? String) == Self.siteRevision,
+    private func fileSize(_ url: URL) -> Int64 {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    private func parseIndex(_ data: Data, expectedPackSize: Int64) -> [String: SiteEntry]? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let packSize = (json["packSize"] as? NSNumber)?.int64Value,
-              let rawEntries = json["entries"] as? [String: Any] else { return false }
-        let attrs = try? FileManager.default.attributesOfItem(atPath: packURL.path)
-        let actual = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        guard actual == packSize, actual > 0 else { return false }
+              packSize == expectedPackSize, packSize > 0,
+              let rawEntries = json["entries"] as? [String: Any] else { return nil }
         var parsed: [String: SiteEntry] = [:]
         parsed.reserveCapacity(rawEntries.count)
         for (key, value) in rawEntries {
@@ -135,8 +149,29 @@ final class SiteStore: NSObject, ObservableObject, URLSessionDownloadDelegate, @
                   let size = (arr[1] as? NSNumber)?.int64Value else { continue }
             parsed[key] = SiteEntry(offset: offset, size: size)
         }
-        guard parsed["index.html"] != nil else { return false }
+        guard parsed["index.html"] != nil else { return nil }
+        return parsed
+    }
+
+    /// The pack that ships inside the .app: no network, no first-launch
+    /// download, and nothing to break if a remote host changes.
+    private func loadBundled() -> Bool {
+        guard let pack = Bundle.main.url(forResource: "polaroid", withExtension: "pack"),
+              let idx = Bundle.main.url(forResource: "polaroid.index", withExtension: "json"),
+              let data = try? Data(contentsOf: idx),
+              let parsed = parseIndex(data, expectedPackSize: fileSize(pack)) else { return false }
         entries = parsed
+        activePackPath = pack.path
+        return true
+    }
+
+    private func loadExisting() -> Bool {
+        guard let data = try? Data(contentsOf: indexURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (json["rev"] as? String) == Self.siteRevision,
+              let parsed = parseIndex(data, expectedPackSize: fileSize(packURL)) else { return false }
+        entries = parsed
+        activePackPath = packURL.path
         return true
     }
 

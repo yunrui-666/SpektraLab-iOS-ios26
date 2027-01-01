@@ -55,9 +55,30 @@ enum MovieGrade {
                         metadata: metadata,
                         look: look,
                         to: out)
-        if ok { return out }
+        if ok {
+            // The graded movie is only usable as the paired half of a Live
+            // Photo while it still carries the source's content identifier.
+            // If the writer dropped it, refuse the file so the caller files
+            // the original movie and the pair stays valid.
+            if let want = contentIdentifier(of: metadata), !want.isEmpty {
+                let got = (try? await AVURLAsset(url: out).load(.metadata))
+                    .flatMap { contentIdentifier(of: $0) }
+                if got != want {
+                    try? FileManager.default.removeItem(at: out)
+                    return nil
+                }
+            }
+            return out
+        }
         try? FileManager.default.removeItem(at: out)
         return nil
+    }
+
+    private static func contentIdentifier(of metadata: [AVMetadataItem]) -> String? {
+        let item = AVMetadataItem.metadataItems(from: metadata,
+                                                filteredByIdentifier: .quickTimeMetadataContentIdentifier).first
+        guard let value = item?.stringValue, !value.isEmpty else { return nil }
+        return value
     }
 
     /// Grade a plain recorded clip (no Live Photo metadata to protect) with

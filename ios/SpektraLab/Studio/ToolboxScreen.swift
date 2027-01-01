@@ -7,9 +7,15 @@ struct ToolboxScreen: View {
     @EnvironmentObject private var model: ViewModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var showFolio = false
-    @State private var showPolaroid = false
-    @State private var showDoubleExposure = false
+    /// One `fullScreenCover(item:)` rather than three siblings: several
+    /// `fullScreenCover` modifiers on one view can leave a presented cover's
+    /// dismiss binding unresponsive.
+    private enum ToolRoute: String, Identifiable {
+        case folio, polaroid, doubleExposure
+        var id: String { rawValue }
+    }
+
+    @State private var route: ToolRoute?
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
@@ -28,7 +34,7 @@ struct ToolboxScreen: View {
                             badge: "写实 3D",
                             accent: Color(red: 0.87, green: 0.72, blue: 0.47)
                         ) {
-                            showFolio = true
+                            route = .folio
                         }
                         toolCard(
                             icon: "camera.viewfinder",
@@ -37,7 +43,7 @@ struct ToolboxScreen: View {
                             badge: "新功能",
                             accent: Color(red: 0.93, green: 0.42, blue: 0.26)
                         ) {
-                            showPolaroid = true
+                            route = .polaroid
                         }
                         toolCard(
                             icon: "square.on.square",
@@ -46,7 +52,7 @@ struct ToolboxScreen: View {
                             badge: "新功能",
                             accent: Color(red: 0.78, green: 0.58, blue: 0.95)
                         ) {
-                            showDoubleExposure = true
+                            route = .doubleExposure
                         }
                         toolCard(
                             icon: "sparkles",
@@ -66,17 +72,18 @@ struct ToolboxScreen: View {
             .scrollIndicators(.hidden)
         }
         .preferredColorScheme(.dark)
-        .fullScreenCover(isPresented: $showFolio) {
-            FolioStudioScreen()
-                .environmentObject(model)
-        }
-        .fullScreenCover(isPresented: $showPolaroid) {
-            PolaroidLabScreen(onClose: { showPolaroid = false })
-                .preferredColorScheme(.light)
-        }
-        .fullScreenCover(isPresented: $showDoubleExposure) {
-            DoubleExposureStudio(onClose: { showDoubleExposure = false })
-                .environmentObject(model)
+        .fullScreenCover(item: $route) { target in
+            switch target {
+            case .folio:
+                FolioStudioScreen()
+                    .environmentObject(model)
+            case .polaroid:
+                PolaroidLabScreen()
+                    .preferredColorScheme(.light)
+            case .doubleExposure:
+                DoubleExposureStudio(onClose: { route = nil })
+                    .environmentObject(model)
+            }
         }
     }
 
