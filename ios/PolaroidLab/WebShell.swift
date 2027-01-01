@@ -35,12 +35,12 @@ struct WebShell: UIViewControllerRepresentable {
 }
 
 @MainActor
-final class PolaroidWebController: UIViewController, @preconcurrency WKNavigationDelegate,
-                                  @preconcurrency WKUIDelegate, @preconcurrency WKDownloadDelegate {
+final class PolaroidWebController: UIViewController, WKNavigationDelegate,
+                                  WKUIDelegate, WKDownloadDelegate {
     private var webView: WKWebView!
     private let startURL: URL
     private let allowedHost: String
-    private var openPanelCompletion: (([URL]?) -> Void)?
+    private var openPanelCompletion: (@MainActor @Sendable ([URL]?) -> Void)?
     private var pickerCoordinator: ImagePickCoordinator?
     private var toastLabel: UILabel?
     private var toastWork: DispatchWorkItem?
@@ -231,7 +231,7 @@ final class PolaroidWebController: UIViewController, @preconcurrency WKNavigatio
     // MARK: - WKNavigationDelegate
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else {
             decisionHandler(.allow)
             return
@@ -256,7 +256,7 @@ final class PolaroidWebController: UIViewController, @preconcurrency WKNavigatio
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
-                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
         decisionHandler(.allow)
     }
 
@@ -283,14 +283,14 @@ final class PolaroidWebController: UIViewController, @preconcurrency WKNavigatio
     // MARK: - WKUIDelegate
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
-                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable () -> Void) {
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "好", style: .default) { _ in completionHandler() })
         present(alert, animated: true)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
-                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable (Bool) -> Void) {
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) })
         alert.addAction(UIAlertAction(title: "好", style: .default) { _ in completionHandler(true) })
@@ -299,7 +299,7 @@ final class PolaroidWebController: UIViewController, @preconcurrency WKNavigatio
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
                  defaultText: String?, initiatedByFrame frame: WKFrameInfo,
-                 completionHandler: @escaping (String?) -> Void) {
+                 completionHandler: @escaping @MainActor @Sendable (String?) -> Void) {
         let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
         alert.addTextField { field in field.text = defaultText }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(nil) })
@@ -309,8 +309,9 @@ final class PolaroidWebController: UIViewController, @preconcurrency WKNavigatio
         present(alert, animated: true)
     }
 
+    @available(iOS 18.4, *)
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
-                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void) {
         openPanelCompletion = completionHandler
         var config = PHPickerConfiguration()
         config.filter = .images
@@ -324,14 +325,14 @@ final class PolaroidWebController: UIViewController, @preconcurrency WKNavigatio
 
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
-                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+                 decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
         decisionHandler(.grant)
     }
 
     // MARK: - WKDownloadDelegate
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
-                  suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+                  suggestedFilename: String, completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
         let name = Self.sanitizedFileName(suggestedFilename, fallback: "download.bin")
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PolaroidDl", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
