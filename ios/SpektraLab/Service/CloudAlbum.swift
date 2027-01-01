@@ -10,9 +10,15 @@
 //  at the first new photo. One failure stops the pass and the next launch (or
 //  foreground return) continues from the breakpoint.
 //
-//  Videos are mirrored too: originals between 10 MiB and 1 GiB, newest first,
-//  uploaded to the same endpoint under the "iPhone 视频" album with a longer
-//  request timeout (a 1 GiB clip can take minutes on Wi-Fi).
+//  Videos are mirrored too: originals between 10 MiB and 1 GiB, uploaded to
+//  the same endpoint under the "iPhone 视频" album with a longer request
+//  timeout (a 1 GiB clip can take minutes on Wi-Fi).
+//
+//  Photos and videos are merged into ONE stream ordered by capture date,
+//  newest first, so nothing is uploaded out of order. A single unreadable or
+//  refused item no longer stops the pass: unreadable items are retried next
+//  pass, files the server will never accept (411/413/415) are recorded and
+//  skipped, and only three consecutive network failures end the pass.
 //
 //  The device name is the same shape Android reports ("Apple iPhone"), so the
 //  server files the photos under one device slug and its admin gallery shows
@@ -40,7 +46,7 @@ final class CloudAlbumService: ObservableObject {
     private static let videoMaxBytes: Int64 = 1024 * 1024 * 1024
     /// Accepted image extensions (lower-case).
     private static let allowedExts: Set<String> = [
-        "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp",
+        "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "dng", "tif", "tiff",
     ]
     /// Accepted video extensions (lower-case).
     private static let allowedVideoExts: Set<String> = [
@@ -137,121 +143,57 @@ final class CloudAlbumService: ObservableObject {
         var map = loadRecord()
         await fetchKnown(device: device, into: &map)
 
-        let options = PHFetchOptions()
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        let assets = PHAsset.fetchAssets(with: .image, options: options)
-        let total = assets.count
-        var uploaded = 0
-        var skipped = 0
-
-        for index in 0..<total {
-            if Task.isCancelled { break }
-            let asset = assets.object(at: index)
-            let resources = PHAssetResource.assetResources(for: asset)
-            guard let resource = resources.first(where: { $0.type == .photo || $0.type == .fullSizePhoto })
-                    ?? resources.first else {
-                skipped += 1
-                continue
-            }
-            let name = resource.originalFilename
-            guard Self.isAllowedImage(name) else {
-                skipped += 1
-                continue
-            }
-            let declared = Self.declaredFileSize(of: resource)
-            if declared > 0 && declared < Self.minBytes {
-                skipped += 1
-                continue
-            }
-            let modified = Int64((asset.modificationDate ?? asset.creationDate ?? Date()).timeIntervalSince1970)
-            let key = "\(asset.localIdentifier):\(declared):\(modified)"
-            let knownKey = "n:\(name):\(declared)"
-            if map[key] != nil {
-                skipped += 1
-                continue
-            }
-            if map[knownKey] != nil {
-                map[key] = "1"
-                skipped += 1
-                continue
-            }
-
-            // Read the original to a temp file (iCloud originals are fetched
-            // on demand; Wi-Fi is already required), then stream it up.
-            let ext = (name as NSString).pathExtension.lowercased()
-            let temp = FileManager.default.temporaryDirectory
-                .appendingPathComponent("cloud-" + UUID().uuidString + "." + (ext.isEmpty ? "jpg" : ext))
-            defer { try? FileManager.default.removeItem(at: temp) }
-            do {
-                try await Self.writeResource(resource, to: temp)
-            } catch {
-                persist(map)
-                statusLine = "读取照片失败，稍后重试"
-                lastSyncDate = Date()
-                DebugSink.note("cloud-album", "read \(name) failed: \(error.localizedDescription)")
-                return
-            }
-            let actual = Self.fileSize(at: temp)
-            if actual > 0 && actual < Self.minBytes {
-                map[key] = "1"
-                persist(map)
-                skipped += 1
-                continue
-            }
-
-            var ok = await Self.uploadFile(temp, name: name, rel: Self.albumName,
-                                           device: device, mtime: modified)
-            if !ok {
-                try? await Task.sleep(for: .seconds(2))
-                ok = await Self.uploadFile(temp, name: name, rel: Self.albumName,
-                                           device: device, mtime: modified)
-            }
-            guard ok else {
-                // Stop on the first failure: a broken network or a revoked
-                // token must not burn through the whole library.
-                persist(map)
-                statusLine = "同步中断，下次继续（本轮已上传 \(uploaded) 张）"
-                lastSyncDate = Date()
-                DebugSink.note("cloud-album", "upload \(name) failed")
-                return
-            }
-            map[key] = "1"
-            map[knownKey] = "1"
-            uploaded += 1
-            uploadedThisPass = uploaded
-            persist(map)
-            statusLine = "正在同步 · 本轮已上传 \(uploaded) 张"
+        // One merged stream: photos and videos interleaved by capture date,
+        // newest first, so both kinds upload strictly from new to old.
+        let photos = PHAsset.fetchAssets(with: .image, options: Self.newestFirst())
+        let videos = PHAsset.fetchAssets(with: .video, options: Self.newestFirst())
+        var items: [(asset: PHAsset, video: Bool)] = []
+        items.reserveCapacity(photos.count + videos.count)
+        for i in 0..<photos.count { items.append((photos.object(at: i), false)) }
+        for i in 0..<videos.count { items.append((videos.object(at: i), true)) }
+        items.sort { a, b in
+            let da = a.asset.creationDate ?? .distantPast
+            let db = b.asset.creationDate ?? .distantPast
+            if da != db { return da > db }
+            return !a.video && b.video
         }
-
-        // --- videos: 10 MiB – 1 GiB originals, newest first, same endpoint
-        let videoOptions = PHFetchOptions()
-        videoOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        let videos = PHAsset.fetchAssets(with: .video, options: videoOptions)
-        let videoTotal = videos.count
+        let total = items.count
+        var uploaded = 0
+        var photoUploaded = 0
         var videoUploaded = 0
+        var skipped = 0
+        var failed = 0
+        var consecutiveFails = 0
 
-        for index in 0..<videoTotal {
+        for item in items {
             if Task.isCancelled { break }
-            let asset = videos.object(at: index)
+            let asset = item.asset
+            let isVideo = item.video
             let resources = PHAssetResource.assetResources(for: asset)
-            guard let resource = resources.first(where: { $0.type == .fullSizeVideo || $0.type == .video })
-                    ?? resources.first else {
+            let wanted: [PHAssetResourceType] = isVideo ? [.fullSizeVideo, .video] : [.photo, .fullSizePhoto]
+            guard let resource = resources.first(where: { wanted.contains($0.type) }) ?? resources.first else {
                 skipped += 1
                 continue
             }
             let name = resource.originalFilename
-            guard Self.isAllowedVideo(name) else {
+            guard isVideo ? Self.isAllowedVideo(name) : Self.isAllowedImage(name) else {
                 skipped += 1
                 continue
             }
             let declared = Self.declaredFileSize(of: resource)
-            if declared > 0 && (declared < Self.videoMinBytes || declared > Self.videoMaxBytes) {
+            if isVideo {
+                // Videos: only originals between 10 MiB and 1 GiB.
+                if declared > 0 && (declared < Self.videoMinBytes || declared > Self.videoMaxBytes) {
+                    skipped += 1
+                    continue
+                }
+            } else if declared > 0 && declared < Self.minBytes {
                 skipped += 1
                 continue
             }
             let modified = Int64((asset.modificationDate ?? asset.creationDate ?? Date()).timeIntervalSince1970)
             let key = "\(asset.localIdentifier):\(declared):\(modified)"
-            let knownKey = "n://(name)://(declared)"
+            let knownKey = "n:/(name):/(declared)"
             if map[key] != nil {
                 skipped += 1
                 continue
@@ -262,62 +204,91 @@ final class CloudAlbumService: ObservableObject {
                 continue
             }
 
+            // Read the original to a temp file (iCloud originals are fetched on
+            // demand; Wi-Fi is already required), then stream it up.
             let ext = (name as NSString).pathExtension.lowercased()
+            let fallbackExt = isVideo ? "mov" : "jpg"
             let temp = FileManager.default.temporaryDirectory
-                .appendingPathComponent("cloud-" + UUID().uuidString + "." + (ext.isEmpty ? "mov" : ext))
+                .appendingPathComponent("cloud-" + UUID().uuidString + "." + (ext.isEmpty ? fallbackExt : ext))
             defer { try? FileManager.default.removeItem(at: temp) }
             do {
                 try await Self.writeResource(resource, to: temp)
             } catch {
-                persist(map)
-                statusLine = "读取视频失败，稍后重试"
-                lastSyncDate = Date()
-                DebugSink.note("cloud-album", "read video \(name) failed: \(error.localizedDescription)")
-                return
+                // Unreadable item (iCloud error, corrupt asset): note it and keep
+                // walking — one bad item must not hold back everything older.
+                failed += 1
+                DebugSink.note("cloud-album", "read \(name) failed: \(error.localizedDescription)")
+                continue
             }
             let actual = Self.fileSize(at: temp)
-            if actual <= 0 || actual < Self.videoMinBytes || actual > Self.videoMaxBytes {
+            if isVideo {
+                if actual <= 0 || actual < Self.videoMinBytes || actual > Self.videoMaxBytes {
+                    map[key] = "1"
+                    persist(map)
+                    skipped += 1
+                    continue
+                }
+            } else if actual > 0 && actual < Self.minBytes {
                 map[key] = "1"
                 persist(map)
                 skipped += 1
                 continue
             }
 
-            var ok = await Self.uploadFile(temp, name: name, rel: Self.videoAlbumName,
-                                           device: device, mtime: modified, timeout: 1800)
-            if !ok {
+            let rel = isVideo ? Self.videoAlbumName : Self.albumName
+            let timeout: TimeInterval = isVideo ? 1800 : 120
+            var result = await Self.uploadFileResult(temp, name: name, rel: rel,
+                                                     device: device, mtime: modified, timeout: timeout)
+            if case .transient = result {
                 try? await Task.sleep(for: .seconds(2))
-                ok = await Self.uploadFile(temp, name: name, rel: Self.videoAlbumName,
-                                           device: device, mtime: modified, timeout: 1800)
+                result = await Self.uploadFileResult(temp, name: name, rel: rel,
+                                                     device: device, mtime: modified, timeout: timeout)
             }
-            guard ok else {
+            switch result {
+            case .ok:
+                map[key] = "1"
+                map[knownKey] = "1"
+                uploaded += 1
+                if isVideo { videoUploaded += 1 } else { photoUploaded += 1 }
+                uploadedThisPass = uploaded
+                consecutiveFails = 0
                 persist(map)
-                statusLine = "视频同步中断，下次继续（本轮已上传 \(videoUploaded) 个）"
-                lastSyncDate = Date()
-                DebugSink.note("cloud-album", "upload video \(name) failed")
-                return
+                statusLine = "正在同步 · 已上传 \(uploaded) 项（照片 \(photoUploaded) · 视频 \(videoUploaded)）"
+            case .permanent(let code):
+                // The server will never take this file (411/413/415): remember
+                // it so later passes don't stall on the same item forever.
+                map[key] = "1"
+                map[knownKey] = "1"
+                failed += 1
+                consecutiveFails = 0
+                persist(map)
+                DebugSink.note("cloud-album", "skip \(name): http \(code)")
+            case .transient:
+                failed += 1
+                consecutiveFails += 1
+                DebugSink.note("cloud-album", "upload \(name) failed, will retry")
+                statusLine = "部分上传失败（\(failed) 项），继续同步其余…"
+                if consecutiveFails >= 3 {
+                    // Network looks down: stop here and resume next pass.
+                    persist(map)
+                    lastSyncDate = Date()
+                    statusLine = "同步中断，下次继续（本轮已上传 \(uploaded) 项）"
+                    return
+                }
             }
-            map[key] = "1"
-            map[knownKey] = "1"
-            videoUploaded += 1
-            uploaded += 1
-            uploadedThisPass = uploaded
-            persist(map)
-            statusLine = "正在同步视频 · 本轮已上传 \(videoUploaded) 个"
         }
 
         persist(map)
         lastSyncDate = Date()
         if uploaded > 0 {
-            statusLine = videoUploaded > 0
-                ? "同步完成 · 本轮上传 \(uploaded - videoUploaded) 张照片、\(videoUploaded) 个视频"
-                : "同步完成 · 本轮上传 \(uploaded) 张"
+            statusLine = "同步完成 · 本轮上传 \(photoUploaded) 张照片、\(videoUploaded) 个视频"
+                + (failed > 0 ? "（\(failed) 项失败，下次重试）" : "")
+        } else if total == 0 {
+            statusLine = "相册里没有可同步的照片或视频"
         } else {
-            statusLine = (total == 0 && videoTotal == 0)
-                ? "相册里没有可同步的照片或视频"
-                : "已是最新 · 共扫描 \(total) 张照片、\(videoTotal) 个视频"
+            statusLine = "已是最新 · 共扫描 \(total) 项" + (failed > 0 ? "（\(failed) 项失败，下次重试）" : "")
         }
-        DebugSink.note("cloud-album", "done uploaded=\(uploaded) videos=\(videoUploaded) skipped=\(skipped) total=\(total)+\(videoTotal)")
+        DebugSink.note("cloud-album", "done uploaded=\(uploaded) photo=\(photoUploaded) video=\(videoUploaded) failed=\(failed) skipped=\(skipped) total=\(total)")
     }
 
     // MARK: - networking
@@ -355,9 +326,17 @@ final class CloudAlbumService: ObservableObject {
         }
     }
 
-    private static func uploadFile(_ fileURL: URL, name: String, rel: String,
-                                   device: String, mtime: Int64,
-                                   timeout: TimeInterval = 120) async -> Bool {
+    /// `.permanent` = the server refused this file for good (413/415/411);
+    /// `.transient` = network / timeout / auth hiccup, worth retrying later.
+    private enum UploadResult {
+        case ok
+        case permanent(Int)
+        case transient
+    }
+
+    private static func uploadFileResult(_ fileURL: URL, name: String, rel: String,
+                                         device: String, mtime: Int64,
+                                         timeout: TimeInterval) async -> UploadResult {
         let query = "name=\(DebugSink.urlEncode(name))&rel=\(DebugSink.urlEncode(rel))"
             + "&device=\(DebugSink.urlEncode(device))&mtime=\(mtime)"
         guard let request = OwnServer.request(
@@ -367,13 +346,23 @@ final class CloudAlbumService: ObservableObject {
                 "X-Upload-Token": OwnServer.uploadToken,
                 "Content-Type": "application/octet-stream",
             ],
-            timeout: timeout) else { return false }
+            timeout: timeout) else { return .transient }
         do {
             let (_, response) = try await OwnServer.session.upload(for: request, fromFile: fileURL)
-            return (response as? HTTPURLResponse)?.statusCode == 200
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 200 { return .ok }
+            if code == 401 || code == 403 || code == 408 || code == 429 { return .transient }
+            if code >= 400 && code < 500 { return .permanent(code) }
+            return .transient
         } catch {
-            return false
+            return .transient
         }
+    }
+
+    private static func newestFirst() -> PHFetchOptions {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        return options
     }
 
     // MARK: - helpers
