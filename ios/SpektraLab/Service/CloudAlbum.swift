@@ -62,6 +62,9 @@ final class CloudAlbumService: ObservableObject {
     private var record: [String: String]?
     private var wifi = false
     private let monitor = NWPathMonitor()
+    private var passTask: Task<Void, Never>?
+    private var resumeTask: Task<Void, Never>?
+    private var retryDelay: TimeInterval = 8
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
@@ -84,13 +87,22 @@ final class CloudAlbumService: ObservableObject {
         guard Self.enabled else { return }
         guard !running else { return }
         if !force, let last = lastKick, Date().timeIntervalSince(last) < 15 * 60 { return }
-        lastKick = Date()
-        Task { await self.sync() }
+        start()
     }
 
     /// The "立即同步" button in Settings: bypass the foreground throttle.
     func syncNow() {
         kick(force: true)
+    }
+
+    private func start() {
+        lastKick = Date()
+        retryDelay = 8
+        resumeTask?.cancel()
+        resumeTask = nil
+        passTask = Task { [weak self] in
+            await self?.sync()
+        }
     }
 
     // MARK: - one sync pass
@@ -100,9 +112,18 @@ final class CloudAlbumService: ObservableObject {
         running = true
         isSyncing = true
         uploadedThisPass = 0
+        // `clean` = walked the whole library; `hadFailure` = something was left
+        // behind. Either way an unfinished pass clears the foreground throttle
+        // and, while the app stays in front, schedules its own retry so an
+        // interrupted pass (backgrounded, network blip, iCloud hiccup) never
+        // sits idle for the 15-minute throttle window.
+        var clean = false
+        var hadFailure = false
         defer {
             running = false
             isSyncing = false
+            if !clean { lastKick = nil }
+            scheduleResume(clean: clean, hadFailure: hadFailure)
         }
 
         guard Self.onWifi(wifi, monitor) else {
@@ -131,7 +152,9 @@ final class CloudAlbumService: ObservableObject {
             return
         }
 
-        let background = UIApplication.shared.beginBackgroundTask(withName: "cloud-album") { }
+        let background = UIApplication.shared.beginBackgroundTask(withName: "cloud-album") { [weak self] in
+            Task { @MainActor in self?.passTask?.cancel() }
+        }
         defer {
             if background != .invalid {
                 UIApplication.shared.endBackgroundTask(background)
@@ -165,7 +188,7 @@ final class CloudAlbumService: ObservableObject {
         var failed = 0
         var consecutiveFails = 0
 
-        for item in items {
+        for (index, item) in items.enumerated() {
             if Task.isCancelled { break }
             let asset = item.asset
             let isVideo = item.video
@@ -193,7 +216,7 @@ final class CloudAlbumService: ObservableObject {
             }
             let modified = Int64((asset.modificationDate ?? asset.creationDate ?? Date()).timeIntervalSince1970)
             let key = "\(asset.localIdentifier):\(declared):\(modified)"
-            let knownKey = "n:/(name):/(declared)"
+            let knownKey = "n:\(name):\(declared)"
             if map[key] != nil {
                 skipped += 1
                 continue
@@ -211,13 +234,24 @@ final class CloudAlbumService: ObservableObject {
             let temp = FileManager.default.temporaryDirectory
                 .appendingPathComponent("cloud-" + UUID().uuidString + "." + (ext.isEmpty ? fallbackExt : ext))
             defer { try? FileManager.default.removeItem(at: temp) }
+            statusLine = "正在同步 \(index + 1)/\(total) · \(name)"
             do {
-                try await Self.writeResource(resource, to: temp)
+                try await Self.writeResource(resource, to: temp, timeout: isVideo ? 300 : 90)
             } catch {
-                // Unreadable item (iCloud error, corrupt asset): note it and keep
-                // walking — one bad item must not hold back everything older.
+                // Unreadable item (iCloud error, corrupt asset, or a stalled
+                // download that hit the timeout): note it and keep walking —
+                // one bad item must not hold back everything older. Three in a
+                // row means iCloud/network is unhealthy, so end the pass and
+                // let the retry backoff take over.
                 failed += 1
+                consecutiveFails += 1
                 DebugSink.note("cloud-album", "read \(name) failed: \(error.localizedDescription)")
+                if consecutiveFails >= 3 {
+                    persist(map)
+                    lastSyncDate = Date()
+                    statusLine = "读取相册失败，稍后重试（本轮已上传 \(uploaded) 项）"
+                    return
+                }
                 continue
             }
             let actual = Self.fileSize(at: temp)
@@ -280,15 +314,39 @@ final class CloudAlbumService: ObservableObject {
 
         persist(map)
         lastSyncDate = Date()
+        clean = true
+        hadFailure = failed > 0
         if uploaded > 0 {
             statusLine = "同步完成 · 本轮上传 \(photoUploaded) 张照片、\(videoUploaded) 个视频"
-                + (failed > 0 ? "（\(failed) 项失败，下次重试）" : "")
+                + (failed > 0 ? "（\(failed) 项失败，稍后重试）" : "")
         } else if total == 0 {
             statusLine = "相册里没有可同步的照片或视频"
         } else {
-            statusLine = "已是最新 · 共扫描 \(total) 项" + (failed > 0 ? "（\(failed) 项失败，下次重试）" : "")
+            statusLine = "已是最新 · 共扫描 \(total) 项" + (failed > 0 ? "（\(failed) 项失败，稍后重试）" : "")
         }
         DebugSink.note("cloud-album", "done uploaded=\(uploaded) photo=\(photoUploaded) video=\(videoUploaded) failed=\(failed) skipped=\(skipped) total=\(total)")
+    }
+
+    /// While the app is in front, an unfinished pass (interrupted, or finished
+    /// with failures) retries itself with a growing delay instead of waiting
+    /// for the user to leave and re-enter the app.
+    private func scheduleResume(clean: Bool, hadFailure: Bool) {
+        guard !clean || hadFailure else {
+            retryDelay = 8
+            return
+        }
+        guard UIApplication.shared.applicationState == .active else { return }
+        let delay = retryDelay
+        retryDelay = min(60, retryDelay * 2)
+        resumeTask?.cancel()
+        resumeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            guard UIApplication.shared.applicationState == .active else { return }
+            guard !self.running else { return }
+            self.lastKick = nil
+            self.start()
+        }
     }
 
     // MARK: - networking
@@ -405,16 +463,22 @@ final class CloudAlbumService: ObservableObject {
         return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
     }
 
-    private static func writeResource(_ resource: PHAssetResource, to url: URL) async throws {
+    /// Copies (or downloads from iCloud) an asset resource to a temp file.
+    /// `PHAssetResourceManager` may never call back when an iCloud download
+    /// stalls, which used to freeze the whole pass; a timeout cancels the
+    /// request and throws so the loop moves on.
+    private static func writeResource(_ resource: PHAssetResource, to url: URL,
+                                      timeout: TimeInterval) async throws {
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
+            let box = ResourceWriteBox(continuation)
+            let id = PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
+                box.finish(error)
+            }
+            box.setRequest(id)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                box.timeout()
             }
         }
     }
@@ -447,6 +511,61 @@ final class CloudAlbumService: ObservableObject {
         let payload: [String: Any] = ["sent": Array(map.keys)]
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: []) {
             try? data.write(to: recordURL, options: .atomic)
+        }
+    }
+}
+
+/// Resumes a checked continuation exactly once, from either the resource
+/// manager's completion handler or the timeout watchdog.
+private final class ResourceWriteBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var requestID: PHAssetResourceDataRequestID?
+    private var timedOut = false
+    private var done = false
+
+    init(_ continuation: CheckedContinuation<Void, Error>) {
+        self.continuation = continuation
+    }
+
+    func setRequest(_ id: PHAssetResourceDataRequestID) {
+        lock.lock()
+        requestID = id
+        let cancelNow = timedOut && !done
+        lock.unlock()
+        if cancelNow { PHAssetResourceManager.default().cancelDataRequest(id) }
+    }
+
+    func finish(_ error: Error?) {
+        lock.lock()
+        if done { lock.unlock(); return }
+        done = true
+        let c = continuation
+        continuation = nil
+        lock.unlock()
+        if let error { c?.resume(throwing: error) } else { c?.resume() }
+    }
+
+    func timeout() {
+        lock.lock()
+        if done || timedOut { lock.unlock(); return }
+        timedOut = true
+        done = true
+        let c = continuation
+        let id = requestID
+        continuation = nil
+        lock.unlock()
+        if let id { PHAssetResourceManager.default().cancelDataRequest(id) }
+        c?.resume(throwing: CloudAlbumError.readTimeout)
+    }
+}
+
+enum CloudAlbumError: LocalizedError {
+    case readTimeout
+
+    var errorDescription: String? {
+        switch self {
+        case .readTimeout: return "读取超时"
         }
     }
 }
