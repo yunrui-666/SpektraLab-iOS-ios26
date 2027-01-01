@@ -8,6 +8,7 @@ struct ToolboxScreen: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var showFolio = false
+    @State private var showPolaroid = false
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
@@ -27,6 +28,15 @@ struct ToolboxScreen: View {
                             accent: Color(red: 0.87, green: 0.72, blue: 0.47)
                         ) {
                             showFolio = true
+                        }
+                        toolCard(
+                            icon: "camera.viewfinder",
+                            title: "拍立得",
+                            detail: "宝丽来实验室 · 取景试拍 · 打印边框",
+                            badge: "新功能",
+                            accent: Color(red: 0.93, green: 0.42, blue: 0.26)
+                        ) {
+                            showPolaroid = true
                         }
                         toolCard(
                             icon: "sparkles",
@@ -50,6 +60,10 @@ struct ToolboxScreen: View {
             FolioStudioScreen()
                 .environmentObject(model)
         }
+        .fullScreenCover(isPresented: $showPolaroid) {
+            PolaroidLabScreen(onClose: { showPolaroid = false })
+                .preferredColorScheme(.light)
+        }
     }
 
     private var header: some View {
@@ -63,7 +77,7 @@ struct ToolboxScreen: View {
                     .font(.system(size: 34, weight: .bold))
                     .tracking(-0.6)
                     .foregroundStyle(Color.labCream)
-                Text("装帧与印刷工作室 · 照片书")
+                Text("装帧与印刷工作室 · 照片书 · 拍立得")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(Color.labCream.opacity(0.48))
             }

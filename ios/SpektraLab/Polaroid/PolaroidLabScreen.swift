@@ -1,5 +1,7 @@
-//  RootView.swift — bootstrap UI (first-launch download) and the switch to
-//  the local site once the pack is on disk.
+//  PolaroidLabScreen.swift — the "拍立得" tool inside the One Photo toolbox.
+//  Bootstrap UI (one-time download of the offline site pack) and the switch
+//  to the local site once the pack is on disk. Embedded as a full-screen
+//  cover, so it carries its own floating back button.
 
 import SwiftUI
 
@@ -26,12 +28,14 @@ final class SiteHost: ObservableObject {
     }
 }
 
-struct RootView: View {
+struct PolaroidLabScreen: View {
+    let onClose: () -> Void
     @StateObject private var store: SiteStore
     @StateObject private var host: SiteHost
     @State private var online = false
 
-    init() {
+    init(onClose: @escaping () -> Void = {}) {
+        self.onClose = onClose
         let s = SiteStore.shared
         _store = StateObject(wrappedValue: s)
         _host = StateObject(wrappedValue: SiteHost(store: s))
@@ -42,7 +46,7 @@ struct RootView: View {
     private let accent = Color(red: 0.93, green: 0.42, blue: 0.26)
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .bottomLeading) {
             paper.ignoresSafeArea()
 
             switch store.phase {
@@ -67,6 +71,8 @@ struct RootView: View {
                 WebShell(url: URL(string: "https://polaroid.wenyanwu.com/")!, allowedHost: "polaroid.wenyanwu.com")
                     .ignoresSafeArea()
             }
+
+            closeButton
         }
         .preferredColorScheme(.light)
         .onAppear {
@@ -79,6 +85,30 @@ struct RootView: View {
     }
 
     // MARK: - pieces
+
+    /// Floating back control: the site fills the whole screen and has no
+    /// native navigation bar, so the shell draws its own exit button.
+    private var closeButton: some View {
+        Button(action: { onClose() }) {
+            HStack(spacing: 2) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 12, weight: .bold))
+                Text("返回")
+                    .font(.system(size: 13, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.leading, 10)
+            .padding(.trailing, 14)
+            .frame(height: 38)
+            .background(Color.black.opacity(0.56), in: Capsule())
+            .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.28), radius: 10, x: 0, y: 4)
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 12)
+        .padding(.bottom, 6)
+        .accessibilityLabel("返回工具箱")
+    }
 
     private var brandMark: some View {
         ZStack {
