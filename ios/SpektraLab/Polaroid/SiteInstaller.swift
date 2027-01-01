@@ -1,14 +1,14 @@
 //  SiteInstaller.swift — first-launch download of the offline site pack.
 //
-//  The site (polaroid.wenyanwu.com) is a pure static bundle: an index.html,
-//  lab.css, lab.js, arrival.js and 4257 assets under assets/. It is packed on
-//  the build machine into one blob (`polaroid.pack`) plus a JSON index
-//  (`polaroid.index.json`: path -> [offset, size]) and both are hosted at
-//  `/download/` on the One Photo server, so the IPA itself stays tiny and
-//  Sideloadly does not have to unpack a 224 MB bundle.
+//  The 拍立得 site is a pure static bundle: an index.html, lab.css, lab.js,
+//  arrival.js and 4257 assets under assets/. It is packed on the build machine
+//  into one blob (`polaroid.pack`) plus a JSON index (`polaroid.index.json`:
+//  path -> [offset, size], plus a revision tag) and both are hosted at
+//  `/download/` on the One Photo server, so the IPA itself stays tiny.
 //
-//  On first launch the pack is downloaded once (progress reported to the UI),
-//  then the whole site runs from disk with no network at all.
+//  On first launch (or when the revision tag changes) the pack is downloaded
+//  once (progress reported to the UI), then the whole site runs from disk with
+//  no network at all.
 
 import Foundation
 import UIKit
@@ -32,6 +32,9 @@ final class SiteStore: NSObject, ObservableObject, URLSessionDownloadDelegate, @
     static let remoteBase = "https://123.56.13.217/download/"
     static let indexName = "polaroid.index.json"
     static let packName = "polaroid.pack"
+    /// Bump together with the `rev` written by the packer; a local pack built
+    /// from an older revision is discarded and downloaded again.
+    static let siteRevision = "2027-01-01.2"
 
     @Published private(set) var phase: Phase = .checking
     private(set) var entries: [String: SiteEntry] = [:]
@@ -118,6 +121,7 @@ final class SiteStore: NSObject, ObservableObject, URLSessionDownloadDelegate, @
     private func loadExisting() -> Bool {
         guard let data = try? Data(contentsOf: indexURL),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (json["rev"] as? String) == Self.siteRevision,
               let packSize = (json["packSize"] as? NSNumber)?.int64Value,
               let rawEntries = json["entries"] as? [String: Any] else { return false }
         let attrs = try? FileManager.default.attributesOfItem(atPath: packURL.path)

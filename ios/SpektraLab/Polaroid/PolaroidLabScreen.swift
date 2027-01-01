@@ -32,7 +32,6 @@ struct PolaroidLabScreen: View {
     let onClose: () -> Void
     @StateObject private var store: SiteStore
     @StateObject private var host: SiteHost
-    @State private var online = false
 
     init(onClose: @escaping () -> Void = {}) {
         self.onClose = onClose
@@ -46,7 +45,7 @@ struct PolaroidLabScreen: View {
     private let accent = Color(red: 0.93, green: 0.42, blue: 0.26)
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
+        ZStack(alignment: .topLeading) {
             paper.ignoresSafeArea()
 
             switch store.phase {
@@ -67,15 +66,14 @@ struct PolaroidLabScreen: View {
                 failure(message, canRetry: true)
             }
 
-            if online {
-                WebShell(url: URL(string: "https://polaroid.wenyanwu.com/")!, allowedHost: "polaroid.wenyanwu.com")
-                    .ignoresSafeArea()
-            }
-
             closeButton
         }
         .preferredColorScheme(.light)
         .onAppear {
+            // The site is a WebGL camera lab; free the photo-book bitmap
+            // caches first so the camera pipeline has headroom.
+            FolioImageCache.shared.removeAll()
+            FolioRenderCache.shared.removeAll()
             store.start()
             host.prepareServer()
         }
@@ -105,8 +103,8 @@ struct PolaroidLabScreen: View {
             .shadow(color: .black.opacity(0.28), radius: 10, x: 0, y: 4)
         }
         .buttonStyle(.plain)
-        .padding(.leading, 12)
-        .padding(.bottom, 6)
+        .padding(.leading, 10)
+        .padding(.top, 2)
         .accessibilityLabel("返回工具箱")
     }
 
@@ -217,15 +215,6 @@ struct PolaroidLabScreen: View {
                 }
                 .buttonStyle(.plain)
             }
-            Button {
-                online = true
-            } label: {
-                Text("先在线使用")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.black.opacity(0.55))
-                    .padding(.vertical, 6)
-            }
-            .buttonStyle(.plain)
             Spacer()
             Spacer()
         }

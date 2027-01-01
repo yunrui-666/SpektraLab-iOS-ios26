@@ -6,9 +6,24 @@
 //  again.
 
 import SwiftUI
+import UIKit
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        guard identifier == CloudUploader.sessionID else {
+            completionHandler()
+            return
+        }
+        BackgroundEventsGate.shared.take(completionHandler)
+        CloudUploader.shared.activate()
+    }
+}
 
 @main
 struct SpektraLabApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = ViewModel()
     @Environment(\.scenePhase) private var scenePhase
 

@@ -77,9 +77,6 @@ struct ToolboxScreen: View {
                     .font(.system(size: 34, weight: .bold))
                     .tracking(-0.6)
                     .foregroundStyle(Color.labCream)
-                Text("装帧与印刷工作室 · 照片书 · 拍立得")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Color.labCream.opacity(0.48))
             }
             Spacer(minLength: 8)
             Button {

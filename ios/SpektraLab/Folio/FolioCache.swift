@@ -46,6 +46,10 @@ final class FolioImageCache: @unchecked Sendable {
         return ui
     }
 
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+
     private func load(_ image: String, edge: CGFloat) -> UIImage? {
         let url: URL
         if image.hasPrefix("sample_") {
@@ -92,6 +96,10 @@ final class FolioRenderCache: @unchecked Sendable {
 
     /// FNV-1a over the book's JSON (with the edit timestamp zeroed): every field
     /// that affects how a page draws is part of the signature.
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+
     static func signature(_ book: PhotoBook) -> String {
         var b = book
         b.edited = Date(timeIntervalSince1970: 0)

@@ -1,16 +1,23 @@
 //  WebShell.swift — the WKWebView container and its native bridges.
 //
-//  The page is the untouched polaroid.wenyanwu.com bundle (served from the
+//  The page is the untouched 拍立得 site bundle (served from the
 //  local pack as http://127.0.0.1:<port>/). Everything the page expects from a
 //  mobile browser is bridged here:
 //
 //    camera viewfinder   getUserMedia -> requestMediaCapturePermissionFor (.grant)
 //    "选择照片"          <input type=file> -> runOpenPanelWith -> PHPicker
+//                        (iOS < 18.4 has no runOpenPanelWith: JS catches the
+//                        input click and asks the native side for a photo)
 //    "系统分享"          navigator.share (injected) -> UIActivityViewController
 //    "保存照片"          a[download] with blob:/data: (captured in JS) ->
 //                        Photos library, or share sheet for non-images
-//    external links      opened in Safari (the site credits @zgszwwy)
+//    external links      opened in Safari
 //    /api/usage|visitors answered with {"ok":true} by LocalSiteServer
+//
+//  getUserMedia is wrapped in JS to cap the requested resolution (1440x1080
+//  instead of 4032x3024) and to pause briefly after a track is stopped, which
+//  keeps front/back lens flipping from exhausting memory or racing the
+//  previous capture session.
 //
 //  A small script injected at document start installs navigator.share /
 //  navigator.canShare and intercepts blob downloads, since WKWebView neither
@@ -42,6 +49,7 @@ final class PolaroidWebController: UIViewController, WKNavigationDelegate,
     private let allowedHost: String
     private var openPanelCompletion: (@MainActor @Sendable ([URL]?) -> Void)?
     private var pickerCoordinator: ImagePickCoordinator?
+    private var legacyCoordinator: LegacyPickCoordinator?
     private var toastLabel: UILabel?
     private var toastWork: DispatchWorkItem?
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
@@ -69,6 +77,10 @@ final class PolaroidWebController: UIViewController, WKNavigationDelegate,
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.userContentController.add(ScriptProxy(target: self), name: "polaroid")
         config.userContentController.addUserScript(
+            WKUserScript(source: "window.__polaroidLegacyPicker = \(Self.legacyFilePicker);",
+                         injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
+        config.userContentController.addUserScript(
             WKUserScript(source: Self.bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
 
@@ -93,6 +105,13 @@ final class PolaroidWebController: UIViewController, WKNavigationDelegate,
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
+
+    /// WebKit only exposes the native file picker from iOS 18.4 on; older
+    /// systems take the JS-routed path instead.
+    static var legacyFilePicker: Bool {
+        if #available(iOS 18.4, *) { return false }
+        return true
+    }
 
     // MARK: - bridge messages
 
@@ -119,6 +138,8 @@ final class PolaroidWebController: UIViewController, WKNavigationDelegate,
                 return
             }
             saveExport(data: data, fileName: fileName, mime: mime)
+        case "pickFile":
+            presentLegacyPicker()
         default:
             break
         }
@@ -226,6 +247,29 @@ final class PolaroidWebController: UIViewController, WKNavigationDelegate,
         openPanelCompletion = nil
         pickerCoordinator = nil
         completion?(urls.isEmpty ? nil : urls)
+    }
+
+    // MARK: - legacy (< iOS 18.4) file picker
+
+    private func presentLegacyPicker() {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        let coordinator = LegacyPickCoordinator(controller: self)
+        legacyCoordinator = coordinator
+        picker.delegate = coordinator
+        present(picker, animated: true)
+    }
+
+    /// Hands a picked photo back to the page: builds a File in JS and fires
+    /// `change` on the pending <input type=file>.
+    func deliverLegacyFile(name: String, type: String, base64: String) {
+        let payload: [String: Any] = ["name": name, "type": type, "b64": base64]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let js = "window.__polaroidDeliverFile && (function (p) { window.__polaroidDeliverFile(p.name, p.type, p.b64); })(\(json));"
+        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     // MARK: - WKNavigationDelegate
@@ -425,6 +469,58 @@ final class ImagePickCoordinator: NSObject, PHPickerViewControllerDelegate, @unc
     }
 }
 
+// MARK: - legacy PHPicker (iOS < 18.4)
+
+final class LegacyPickCoordinator: NSObject, PHPickerViewControllerDelegate, @unchecked Sendable {
+    private weak var controller: PolaroidWebController?
+
+    init(controller: PolaroidWebController) {
+        self.controller = controller
+        super.init()
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        Task { @MainActor in picker.dismiss(animated: true) }
+        guard let provider = results.first?.itemProvider else { return }
+        let typeId = UTType.image.identifier
+        guard provider.hasItemConformingToTypeIdentifier(typeId) else { return }
+        provider.loadFileRepresentation(forTypeIdentifier: typeId) { url, _ in
+            var payload: (String, String, String)?
+            if let url = url {
+                let ext = url.pathExtension.isEmpty ? "jpg" : url.pathExtension
+                let name = "photo.\(ext)"
+                if let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
+                    let scaled = Self.downscale(image, maxEdge: 2400)
+                    if let jpeg = scaled.jpegData(compressionQuality: 0.9) {
+                        payload = (name, "image/jpeg", jpeg.base64EncodedString())
+                    }
+                } else if let data = try? Data(contentsOf: url), data.count <= 8 * 1024 * 1024 {
+                    let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "image/jpeg"
+                    payload = (name, mime, data.base64EncodedString())
+                }
+            }
+            let result = payload
+            Task { @MainActor [weak self] in
+                guard let self, let r = result else { return }
+                self.controller?.deliverLegacyFile(name: r.0, type: r.1, base64: r.2)
+            }
+        }
+    }
+
+    static func downscale(_ image: UIImage, maxEdge: CGFloat) -> UIImage {
+        let w = image.size.width, h = image.size.height
+        guard w > 0, h > 0 else { return image }
+        let k = min(1, maxEdge / max(w, h))
+        if k >= 1 { return image }
+        let size = CGSize(width: max(1, (w * k).rounded()), height: max(1, (h * k).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+}
+
 // MARK: - injected bridge script
 
 extension PolaroidWebController {
@@ -439,6 +535,114 @@ extension PolaroidWebController {
       if (!handler) { return; }
       function post(name, payload) {
         try { handler.postMessage({ name: name, payload: payload || {} }); } catch (e) {}
+      }
+
+      // --- camera constraints: a WebView capture at 4032x3024 is far more
+      // memory than a viewfinder needs, and flipping lenses right after
+      // stopping the previous stream can race AVFoundation. Cap the size,
+      // pause briefly after a stop, and relax an exact facingMode if it fails.
+      var lastCameraStop = 0;
+      function trackStops(stream) {
+        try {
+          stream.getTracks().forEach(function (t) {
+            var orig = t.stop.bind(t);
+            t.stop = function () {
+              lastCameraStop = performance.now();
+              try { orig(); } catch (e) {}
+            };
+          });
+        } catch (e) {}
+      }
+      function clampIdeal(v, max) {
+        if (typeof v === 'number') { return Math.min(v, max); }
+        if (v && typeof v === 'object') {
+          var c = {};
+          for (var k in v) { if (Object.prototype.hasOwnProperty.call(v, k)) { c[k] = v[k]; } }
+          if (typeof c.ideal === 'number' && c.ideal > max) { c.ideal = max; }
+          if (typeof c.exact === 'number' && c.exact > max) { c.exact = max; }
+          if (typeof c.min === 'number' && c.min > max) { c.min = max; }
+          return c;
+        }
+        return v;
+      }
+      function calmVideo(video) {
+        var out = {};
+        for (var k in video) { if (Object.prototype.hasOwnProperty.call(video, k)) { out[k] = video[k]; } }
+        if (out.width) { out.width = clampIdeal(out.width, 1440); }
+        if (out.height) { out.height = clampIdeal(out.height, 1080); }
+        out.frameRate = out.frameRate ? clampIdeal(out.frameRate, 30) : { ideal: 30 };
+        return out;
+      }
+      try {
+        var md = navigator.mediaDevices;
+        var gum = md && md.getUserMedia ? md.getUserMedia.bind(md) : null;
+        if (gum) {
+          md.getUserMedia = function (constraints) {
+            var c = constraints || {};
+            if (c.video && typeof c.video === 'object') {
+              var copy = {};
+              for (var k in c) { if (Object.prototype.hasOwnProperty.call(c, k)) { copy[k] = c[k]; } }
+              copy.video = calmVideo(c.video);
+              c = copy;
+            }
+            var wait = Math.max(0, 240 - (performance.now() - lastCameraStop));
+            return new Promise(function (resolve, reject) {
+              setTimeout(function () {
+                gum(c).then(function (stream) {
+                  trackStops(stream);
+                  resolve(stream);
+                }, function (err) {
+                  var v = c.video && typeof c.video === 'object' ? c.video : null;
+                  if (v && v.facingMode && typeof v.facingMode === 'object' && v.facingMode.exact) {
+                    var relaxed = {};
+                    for (var kk in c) { if (Object.prototype.hasOwnProperty.call(c, kk)) { relaxed[kk] = c[kk]; } }
+                    var rv = {};
+                    for (var vk in v) { if (Object.prototype.hasOwnProperty.call(v, vk)) { rv[vk] = v[vk]; } }
+                    rv.facingMode = { ideal: v.facingMode.exact };
+                    relaxed.video = rv;
+                    gum(relaxed).then(function (stream) {
+                      trackStops(stream);
+                      resolve(stream);
+                    }, function () { reject(err); });
+                  } else {
+                    reject(err);
+                  }
+                });
+              }, wait);
+            });
+          };
+        }
+      } catch (e) {}
+
+      // --- file inputs on iOS < 18.4 (no runOpenPanelWith in WebKit yet):
+      // route the click to the native photo picker and feed the result back.
+      if (window.__polaroidLegacyPicker) {
+        document.addEventListener('click', function (ev) {
+          var el = ev.target;
+          if (!el || !el.tagName || el.tagName !== 'INPUT' || el.type !== 'file') { return; }
+          ev.preventDefault();
+          ev.stopPropagation();
+          window.__polaroidPendingInput = el;
+          post('pickFile', { accept: el.getAttribute('accept') || '', multiple: !!el.multiple });
+        }, true);
+        window.__polaroidDeliverFile = function (name, type, b64) {
+          var input = window.__polaroidPendingInput;
+          window.__polaroidPendingInput = null;
+          if (!input) { return; }
+          try {
+            var bin = atob(b64);
+            var arr = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) { arr[i] = bin.charCodeAt(i); }
+            var file = new File([arr], name || 'photo.jpg', { type: type || 'image/jpeg' });
+            var dt = new DataTransfer();
+            dt.items.add(file);
+            input.files = dt.files;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+          } catch (e) {
+            post('toast', { text: '导入失败' });
+          }
+        };
       }
       function toBase64(buffer) {
         var bytes = new Uint8Array(buffer);

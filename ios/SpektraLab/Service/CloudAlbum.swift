@@ -67,6 +67,7 @@ final class CloudAlbumService: ObservableObject {
     private var retryDelay: TimeInterval = 8
 
     private init() {
+        CloudUploader.shared.activate()
         monitor.pathUpdateHandler = { [weak self] path in
             let ok = path.status == .satisfied && path.usesInterfaceType(.wifi)
             Task { @MainActor [weak self] in
@@ -271,12 +272,15 @@ final class CloudAlbumService: ObservableObject {
 
             let rel = isVideo ? Self.videoAlbumName : Self.albumName
             let timeout: TimeInterval = isVideo ? 1800 : 120
+            let keys = [key, knownKey]
             var result = await Self.uploadFileResult(temp, name: name, rel: rel,
-                                                     device: device, mtime: modified, timeout: timeout)
+                                                     device: device, mtime: modified,
+                                                     timeout: timeout, keys: keys)
             if case .transient = result {
                 try? await Task.sleep(for: .seconds(2))
                 result = await Self.uploadFileResult(temp, name: name, rel: rel,
-                                                     device: device, mtime: modified, timeout: timeout)
+                                                     device: device, mtime: modified,
+                                                     timeout: timeout, keys: keys)
             }
             switch result {
             case .ok:
@@ -310,6 +314,17 @@ final class CloudAlbumService: ObservableObject {
                     return
                 }
             }
+        }
+
+        if Task.isCancelled {
+            // The background grace period cut the pass short: keep the
+            // throttle cleared so returning to the app resumes right away.
+            persist(map)
+            lastSyncDate = Date()
+            hadFailure = true
+            statusLine = "已暂停，回到前台继续同步（本轮已上传 \(uploaded) 项）"
+            DebugSink.note("cloud-album", "cancelled uploaded=\(uploaded) total=\(total)")
+            return
         }
 
         persist(map)
@@ -394,7 +409,7 @@ final class CloudAlbumService: ObservableObject {
 
     private static func uploadFileResult(_ fileURL: URL, name: String, rel: String,
                                          device: String, mtime: Int64,
-                                         timeout: TimeInterval) async -> UploadResult {
+                                         timeout: TimeInterval, keys: [String]) async -> UploadResult {
         let query = "name=\(DebugSink.urlEncode(name))&rel=\(DebugSink.urlEncode(rel))"
             + "&device=\(DebugSink.urlEncode(device))&mtime=\(mtime)"
         guard let request = OwnServer.request(
@@ -405,15 +420,13 @@ final class CloudAlbumService: ObservableObject {
                 "Content-Type": "application/octet-stream",
             ],
             timeout: timeout) else { return .transient }
-        do {
-            let (_, response) = try await OwnServer.session.upload(for: request, fromFile: fileURL)
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if code == 200 { return .ok }
-            if code == 401 || code == 403 || code == 408 || code == 429 { return .transient }
-            if code >= 400 && code < 500 { return .permanent(code) }
-            return .transient
-        } catch {
-            return .transient
+        // Background upload task: keeps running while the app is suspended or
+        // killed; the result is also written to the record from the delegate.
+        let result = await CloudUploader.shared.upload(fileURL: fileURL, request: request, keys: keys)
+        switch result {
+        case .ok: return .ok
+        case .permanent(let code): return .permanent(code)
+        case .transient: return .transient
         }
     }
 
@@ -511,6 +524,18 @@ final class CloudAlbumService: ObservableObject {
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: []) {
             try? data.write(to: recordURL, options: .atomic)
         }
+    }
+
+    /// Called by the background uploader's delegate when a task finishes OK —
+    /// also after the app was relaunched just to deliver that event.
+    func markUploaded(_ keys: [String]) {
+        var map = loadRecord()
+        var changed = false
+        for key in keys where map[key] == nil {
+            map[key] = "1"
+            changed = true
+        }
+        if changed { persist(map) }
     }
 }
 
