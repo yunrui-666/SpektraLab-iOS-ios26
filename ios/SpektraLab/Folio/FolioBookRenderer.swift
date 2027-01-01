@@ -397,7 +397,10 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
     private var whiteTex: MTLTexture?
 
     private let mesh = FolioMeshBuilder()
-    private var textures: [ObjectIdentifier: MTLTexture] = [:]
+    /// Texture cache. Each entry retains its CGImage: keying by ObjectIdentifier
+    /// alone let a freed page bitmap's address be reused by a different page,
+    /// which showed the wrong artwork on a face.
+    private var textures: [ObjectIdentifier: (cg: CGImage, tex: MTLTexture)] = [:]
     private var lastSig: String = ""
 
     // Double-buffered vertex/index buffers: page turns draw at 60 fps, so the
@@ -501,15 +504,15 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
     private func texture(for cg: CGImage?) -> MTLTexture? {
         guard let cg = cg else { return whiteTex }
         let key = ObjectIdentifier(cg)
-        if let t = textures[key] { return t }
+        if let hit = textures[key] { return hit.tex }
         let opts: [MTKTextureLoader.Option: Any] = [
             .SRGB: false,
             .origin: MTKTextureLoader.Origin.topLeft,
             .generateMipmaps: false,
         ]
         guard let t = try? texLoader.newTexture(cgImage: cg, options: opts) else { return whiteTex }
-        if textures.count > 32 { textures.removeAll() }
-        textures[key] = t
+        if textures.count > 48 { textures.removeAll() }
+        textures[key] = (cg, t)
         return t
     }
 

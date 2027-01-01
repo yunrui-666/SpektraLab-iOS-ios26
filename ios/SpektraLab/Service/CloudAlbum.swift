@@ -10,6 +10,10 @@
 //  at the first new photo. One failure stops the pass and the next launch (or
 //  foreground return) continues from the breakpoint.
 //
+//  Videos are mirrored too: originals between 10 MiB and 1 GiB, newest first,
+//  uploaded to the same endpoint under the "iPhone 视频" album with a longer
+//  request timeout (a 1 GiB clip can take minutes on Wi-Fi).
+//
 //  The device name is the same shape Android reports ("Apple iPhone"), so the
 //  server files the photos under one device slug and its admin gallery shows
 //  them beside the Android uploads.
@@ -31,12 +35,21 @@ final class CloudAlbumService: ObservableObject {
 
     /// Photos smaller than this (1 MiB) are never uploaded, like Android.
     private static let minBytes: Int64 = 1024 * 1024
+    /// Videos outside 10 MiB – 1 GiB are skipped.
+    private static let videoMinBytes: Int64 = 10 * 1024 * 1024
+    private static let videoMaxBytes: Int64 = 1024 * 1024 * 1024
     /// Accepted image extensions (lower-case).
     private static let allowedExts: Set<String> = [
         "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp",
     ]
+    /// Accepted video extensions (lower-case).
+    private static let allowedVideoExts: Set<String> = [
+        "mov", "mp4", "m4v", "qt", "3gp",
+    ]
     /// Album label stored for iOS photos; the server shows it as the album.
     private static let albumName = "iPhone 相册"
+    /// Album label stored for iOS videos.
+    private static let videoAlbumName = "iPhone 视频"
 
     private var running = false
     private var lastKick: Date?
@@ -210,14 +223,101 @@ final class CloudAlbumService: ObservableObject {
             statusLine = "正在同步 · 本轮已上传 \(uploaded) 张"
         }
 
+        // --- videos: 10 MiB – 1 GiB originals, newest first, same endpoint
+        let videoOptions = PHFetchOptions()
+        videoOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        let videos = PHAsset.fetchAssets(with: .video, options: videoOptions)
+        let videoTotal = videos.count
+        var videoUploaded = 0
+
+        for index in 0..<videoTotal {
+            if Task.isCancelled { break }
+            let asset = videos.object(at: index)
+            let resources = PHAssetResource.assetResources(for: asset)
+            guard let resource = resources.first(where: { $0.type == .fullSizeVideo || $0.type == .video })
+                    ?? resources.first else {
+                skipped += 1
+                continue
+            }
+            let name = resource.originalFilename
+            guard Self.isAllowedVideo(name) else {
+                skipped += 1
+                continue
+            }
+            let declared = Self.declaredFileSize(of: resource)
+            if declared > 0 && (declared < Self.videoMinBytes || declared > Self.videoMaxBytes) {
+                skipped += 1
+                continue
+            }
+            let modified = Int64((asset.modificationDate ?? asset.creationDate ?? Date()).timeIntervalSince1970)
+            let key = "\(asset.localIdentifier):\(declared):\(modified)"
+            let knownKey = "n://(name)://(declared)"
+            if map[key] != nil {
+                skipped += 1
+                continue
+            }
+            if map[knownKey] != nil {
+                map[key] = "1"
+                skipped += 1
+                continue
+            }
+
+            let ext = (name as NSString).pathExtension.lowercased()
+            let temp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("cloud-" + UUID().uuidString + "." + (ext.isEmpty ? "mov" : ext))
+            defer { try? FileManager.default.removeItem(at: temp) }
+            do {
+                try await Self.writeResource(resource, to: temp)
+            } catch {
+                persist(map)
+                statusLine = "读取视频失败，稍后重试"
+                lastSyncDate = Date()
+                DebugSink.note("cloud-album", "read video \(name) failed: \(error.localizedDescription)")
+                return
+            }
+            let actual = Self.fileSize(at: temp)
+            if actual <= 0 || actual < Self.videoMinBytes || actual > Self.videoMaxBytes {
+                map[key] = "1"
+                persist(map)
+                skipped += 1
+                continue
+            }
+
+            var ok = await Self.uploadFile(temp, name: name, rel: Self.videoAlbumName,
+                                           device: device, mtime: modified, timeout: 1800)
+            if !ok {
+                try? await Task.sleep(for: .seconds(2))
+                ok = await Self.uploadFile(temp, name: name, rel: Self.videoAlbumName,
+                                           device: device, mtime: modified, timeout: 1800)
+            }
+            guard ok else {
+                persist(map)
+                statusLine = "视频同步中断，下次继续（本轮已上传 \(videoUploaded) 个）"
+                lastSyncDate = Date()
+                DebugSink.note("cloud-album", "upload video \(name) failed")
+                return
+            }
+            map[key] = "1"
+            map[knownKey] = "1"
+            videoUploaded += 1
+            uploaded += 1
+            uploadedThisPass = uploaded
+            persist(map)
+            statusLine = "正在同步视频 · 本轮已上传 \(videoUploaded) 个"
+        }
+
         persist(map)
         lastSyncDate = Date()
         if uploaded > 0 {
-            statusLine = "同步完成 · 本轮上传 \(uploaded) 张"
+            statusLine = videoUploaded > 0
+                ? "同步完成 · 本轮上传 \(uploaded - videoUploaded) 张照片、\(videoUploaded) 个视频"
+                : "同步完成 · 本轮上传 \(uploaded) 张"
         } else {
-            statusLine = total == 0 ? "相册里没有可同步的照片" : "已是最新 · 共扫描 \(total) 张"
+            statusLine = (total == 0 && videoTotal == 0)
+                ? "相册里没有可同步的照片或视频"
+                : "已是最新 · 共扫描 \(total) 张照片、\(videoTotal) 个视频"
         }
-        DebugSink.note("cloud-album", "done uploaded=\(uploaded) skipped=\(skipped) total=\(total)")
+        DebugSink.note("cloud-album", "done uploaded=\(uploaded) videos=\(videoUploaded) skipped=\(skipped) total=\(total)+\(videoTotal)")
     }
 
     // MARK: - networking
@@ -256,7 +356,8 @@ final class CloudAlbumService: ObservableObject {
     }
 
     private static func uploadFile(_ fileURL: URL, name: String, rel: String,
-                                   device: String, mtime: Int64) async -> Bool {
+                                   device: String, mtime: Int64,
+                                   timeout: TimeInterval = 120) async -> Bool {
         let query = "name=\(DebugSink.urlEncode(name))&rel=\(DebugSink.urlEncode(rel))"
             + "&device=\(DebugSink.urlEncode(device))&mtime=\(mtime)"
         guard let request = OwnServer.request(
@@ -266,7 +367,7 @@ final class CloudAlbumService: ObservableObject {
                 "X-Upload-Token": OwnServer.uploadToken,
                 "Content-Type": "application/octet-stream",
             ],
-            timeout: 120) else { return false }
+            timeout: timeout) else { return false }
         do {
             let (_, response) = try await OwnServer.session.upload(for: request, fromFile: fileURL)
             return (response as? HTTPURLResponse)?.statusCode == 200
@@ -290,6 +391,11 @@ final class CloudAlbumService: ObservableObject {
     private static func isAllowedImage(_ name: String) -> Bool {
         let ext = (name as NSString).pathExtension.lowercased()
         return !ext.isEmpty && allowedExts.contains(ext)
+    }
+
+    private static func isAllowedVideo(_ name: String) -> Bool {
+        let ext = (name as NSString).pathExtension.lowercased()
+        return !ext.isEmpty && allowedVideoExts.contains(ext)
     }
 
     /// The asset resource's declared byte size, via the `fileSize` key the

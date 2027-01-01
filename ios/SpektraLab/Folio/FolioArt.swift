@@ -498,6 +498,18 @@ final class FolioArt: @unchecked Sendable {
 
     // MARK: photo tile
 
+    /// `CGContext.draw(_:in:)` places the image with its origin at the rect's
+    /// bottom-left, which lands upside-down in UIKit's y-down context (text is
+    /// drawn by UIKit and stays upright). Flip vertically around the rect so
+    /// photos sit the right way up.
+    private func drawUpright(_ ctx: CGContext, _ cg: CGImage, in rect: CGRect) {
+        ctx.saveGState()
+        ctx.translateBy(x: rect.minX, y: rect.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: rect.width, height: rect.height))
+        ctx.restoreGState()
+    }
+
     private func tile(_ ctx: CGContext, _ photo: BookPhoto, _ r: CGRect, style: BookStyle, edge: CGFloat) {
         if photo.edge == .soft || photo.edge == .wash {
             let fmt = UIGraphicsImageRendererFormat()
@@ -512,7 +524,7 @@ final class FolioArt: @unchecked Sendable {
             ctx.saveGState()
             if photo.opacity < 0.999 { ctx.setAlpha(photo.opacity) }
             ctx.interpolationQuality = .high
-            if let cg = tmp.cgImage { ctx.draw(cg, in: r) }
+            if let cg = tmp.cgImage { drawUpright(ctx, cg, in: r) }
             ctx.restoreGState()
             return
         }
@@ -565,7 +577,7 @@ final class FolioArt: @unchecked Sendable {
             ctx.translateBy(x: r.midX, y: r.midY)
             ctx.rotate(by: photo.rotation * .pi / 180)
             ctx.interpolationQuality = .high
-            ctx.draw(cg, in: CGRect(x: ox - iw / 2, y: oy - ih / 2, width: iw, height: ih))
+            drawUpright(ctx, cg, in: CGRect(x: ox - iw / 2, y: oy - ih / 2, width: iw, height: ih))
             ctx.restoreGState()
         }
         if photo.finish == .whiteBorder {
