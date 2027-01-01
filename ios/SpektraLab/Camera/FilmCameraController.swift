@@ -25,6 +25,10 @@ struct FilmShot: Identifiable, Equatable {
     /// The style LUT picked in the camera, passed to the darkroom as a recipe
     /// (a single shot is graded there, not baked into its pixels).
     var styleID: String? = nil
+    /// The rest of the camera look — white balance and tilt-shift — carried
+    /// to the darkroom as a recipe so a single shot is developed and graded in
+    /// the same order the viewfinder showed it.
+    var grade: GradeRecipe? = nil
     /// JPEG for photos, DNG for RAW.
     var typeHint: UTType = .jpeg
 }
@@ -259,6 +263,9 @@ final class FilmCameraController: NSObject, ObservableObject {
     /// with the same look the shooter saw. nil = 无效果 (plain original).
     private var previewCube: [Float16]?
     private var previewCubeSize = FilmLookTable.dimension
+    /// The same film response resampled onto a uniform sRGB grid, for the
+    /// Core Image bakes (Live Photo stills, bursts, video).
+    private var previewCubeSRGB: (data: [Float16], size: Int)?
 
     private let movieOutput = AVCaptureMovieFileOutput()
     private var movieAttached = false
@@ -418,7 +425,32 @@ final class FilmCameraController: NSObject, ObservableObject {
         // can leave the freshly switched front connection at 0°, which is
         // why the selfie preview arrived sideways.
         applyConnectionOrientation()
+        applyPreviewFrameRate()
         return true
+    }
+
+    /// Ask the capture device for its fastest preview cadence, capped at
+    /// 60 fps, so the 60 fps viewfinder really receives 60 new frames a
+    /// second. The current format decides the ceiling: a format that only
+    /// offers 30 fps stays there.
+    private func applyPreviewFrameRate() {
+        guard captureMode != .video, let device else { return }
+        let ranges = device.activeFormat.videoSupportedFrameRateRanges
+        guard let range = ranges.max(by: { $0.maxFrameRate < $1.maxFrameRate }),
+              range.minFrameRate <= 60.0 else { return }
+        let rate = min(60.0, range.maxFrameRate)
+        guard rate >= 24 else { return }
+        let timescale: Int32 = 600
+        let duration = CMTime(value: Int64((Double(timescale) / rate).rounded()),
+                              timescale: timescale)
+        do {
+            try device.lockForConfiguration()
+            device.activeVideoMinFrameDuration = duration
+            device.activeVideoMaxFrameDuration = duration
+            device.unlockForConfiguration()
+        } catch {
+            // Keeping the format's default cadence is fine.
+        }
     }
 
     /// Portrait orientation for the stills, native buffers for the viewfinder.
@@ -556,13 +588,17 @@ final class FilmCameraController: NSObject, ObservableObject {
         guard selectedStyleID == nil else { return }
         guard let stock else {
             previewCube = nil
-            renderer.updateLUT(cube: nil, size: FilmLookTable.dimension)
+            previewCubeSRGB = nil
+            renderer.updateFilmLUT(cube: nil, size: FilmLookTable.dimension)
             return
         }
         let cube = FilmLookTable.cube(for: stock)
         previewCube = cube
         previewCubeSize = FilmLookTable.dimension
-        renderer.updateLUT(cube: cube, size: FilmLookTable.dimension)
+        previewCubeSRGB = (PreviewLUTBaker.srgbGridCube(fromLinearCube: cube,
+                                                        size: FilmLookTable.dimension),
+                           FilmLookTable.dimension)
+        renderer.updateFilmLUT(cube: cube, size: FilmLookTable.dimension)
     }
 
     /// Replace the viewfinder LUT with a cube baked by the real engine
@@ -570,8 +606,10 @@ final class FilmCameraController: NSObject, ObservableObject {
     func setBakedPreview(cube: [Float16], dimension: Int) {
         previewCube = cube
         previewCubeSize = dimension
+        previewCubeSRGB = (PreviewLUTBaker.srgbGridCube(fromLinearCube: cube, size: dimension),
+                           dimension)
         guard selectedStyleID == nil else { return }
-        renderer.updateLUT(cube: cube, size: dimension)
+        renderer.updateFilmLUT(cube: cube, size: dimension)
     }
 
     /// The cube the viewfinder is looking through right now: a custom style
@@ -580,7 +618,7 @@ final class FilmCameraController: NSObject, ObservableObject {
         if let styleID = selectedStyleID, let cube = StyleLUTLibrary.shared.halfCubeRGBA(for: styleID) {
             return (cube.data, cube.size)
         }
-        if let previewCube { return (previewCube, previewCubeSize) }
+        if let previewCubeSRGB { return previewCubeSRGB }
         return nil
     }
 
@@ -596,12 +634,16 @@ final class FilmCameraController: NSObject, ObservableObject {
 
     // MARK: - custom LUT style
 
-    /// Point the viewfinder at one of the 22 custom looks (nil returns to the
-    /// selected film; the screen re-applies its preview LUT afterwards).
+    /// Point the viewfinder at one of the 22 custom looks (nil clears the
+    /// style cube and returns to the selected film; the screen re-applies its
+    /// preview LUT afterwards).
     func setStyleLUT(_ id: String?) {
         selectedStyleID = id
-        guard let id, let cube = StyleLUTLibrary.shared.halfCubeRGBA(for: id) else { return }
-        renderer.updateLUT(cube: cube.data, size: cube.size)
+        guard let id, let cube = StyleLUTLibrary.shared.halfCubeRGBA(for: id) else {
+            renderer.updateStyleLUT(cube: nil, size: 17)
+            return
+        }
+        renderer.updateStyleLUT(cube: cube.data, size: cube.size)
         if !previewLUTEnabled {
             previewLUTEnabled = true
             renderer.setLUTEnabled(true)
@@ -747,6 +789,7 @@ final class FilmCameraController: NSObject, ObservableObject {
             device.unlockForConfiguration()
         }
         applyConnectionOrientation()
+        applyPreviewFrameRate()
     }
 
     /// Configure the device and session for one exact video format. Returns
@@ -1413,7 +1456,8 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
                 // Hand the DNG to the darkroom so it is developed, not only filed.
                 // `UTType.dng` itself is iOS 18+, so resolve the raw type by identifier.
                 let rawType = UTType("com.adobe.raw-image") ?? .data
-                self.shot = FilmShot(data: raw, styleID: self.selectedStyleID, typeHint: rawType)
+                self.shot = FilmShot(data: raw, styleID: self.selectedStyleID,
+                                     grade: self.currentStillGrade(), typeHint: rawType)
             }
             return
         }
@@ -1451,9 +1495,13 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
                 }
                 return
             }
-            // A single frame is handed to the darkroom with the style attached
-            // as a recipe, so it can be swapped later instead of welded in.
-            let processed = self.processStill(data, bakeStyle: false)
+            // A single frame is handed to the darkroom as the upright
+            // original with the whole camera look attached as a recipe
+            // (style, white balance, tilt-shift), so the darkroom develops and
+            // grades it in the same order the viewfinder showed and every
+            // control stays adjustable afterwards.
+            let processed = Self.uprightJPEG(from: data)
+            let grade = self.currentStillGrade()
             self.isCapturing = false
             if self.doubleExposureEnabled {
                 if let first = self.pendingExposure {
@@ -1463,6 +1511,7 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
                     self.pendingExposureImage = nil
                     self.shot = FilmShot(data: blended ?? processed,
                                          styleID: self.selectedStyleID,
+                                         grade: grade,
                                          typeHint: .jpeg)
                 } else {
                     self.pendingExposure = processed
@@ -1471,23 +1520,30 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
             } else {
                 self.shot = FilmShot(data: processed,
                                      styleID: self.selectedStyleID,
+                                     grade: grade,
                                      typeHint: .jpeg)
             }
         }
     }
 
-    /// Upright → white balance → tilt-shift → (optionally) style LUT.
-    private func processStill(_ data: Data, bakeStyle: Bool) -> Data {
-        let upright = Self.uprightJPEG(from: data)
-        var out = Self.applyingWhiteBalance(upright, gains: whiteBalanceGains)
+    /// The pixel look the camera currently shows, as a darkroom recipe:
+    /// white balance and tilt-shift sit in `GradeRecipe`, and the style (if
+    /// any) rides along so the darkroom applies it on the developed print.
+    private func currentStillGrade() -> GradeRecipe {
+        var grade = GradeRecipe.identity
+        if let styleID = selectedStyleID {
+            grade.styleID = styleID
+        }
+        if abs(kelvin - 6500) > 0.5 {
+            grade.kelvin = kelvin
+        }
+        if abs(tintTone) > 0.5 {
+            grade.tint = tintTone
+        }
         if tiltShift > 0.001 {
-            out = Self.applyingTiltShift(out, strength: tiltShift)
+            grade.tiltShift = tiltShift
         }
-        if bakeStyle, let styleID = selectedStyleID,
-           let graded = StyleLUTLibrary.shared.applyLUT(to: out, styleID: styleID) {
-            out = graded
-        }
-        return out
+        return grade
     }
 
     /// Bake the current viewfinder look (white balance → tilt-shift → film /

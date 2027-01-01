@@ -333,6 +333,7 @@ struct FilmCameraScreen: View {
                                                     filmStock: film,
                                                     styleID: shot.styleID,
                                                     typeHint: shot.typeHint,
+                                                    grade: shot.grade,
                                                     openEditor: false)
                 case .burst(let frames, let film):
                     await model.importBurstPhotos(frames, filmStock: film, styleID: nil)

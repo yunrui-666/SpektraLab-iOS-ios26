@@ -3,31 +3,38 @@
 //  The darkroom's print is produced by the physical engine (measured film and
 //  paper profiles, exposure solving, the full spectral pipeline). A hand-tuned
 //  approximation can only guess at those curves, so the camera asks the
-//  engine itself instead: a 17×17×17 colour cube is laid out as a tiled patch
+//  engine itself instead: a 32×32×32 colour cube is laid out as a tiled patch
 //  chart, developed through the same open → solve → render path a photograph
 //  takes, and read back as a 3D LUT. The viewfinder then shows the engine's
-//  own film-and-paper response at 30 fps. This is the same technique the
+//  own film-and-paper response at 60 fps. This is the same technique the
 //  Android build's `LutBaker` uses.
 //
 //  The chart's patch colours are display-referred sRGB (the same space the
 //  camera preview and the developed print are in). They are converted to the
 //  engine's input space — linear ProPhoto RGB — before they are handed over,
-//  exactly as `ImageDecoder` converts a photograph.
+//  exactly as `ImageDecoder` converts a photograph. The grid itself is uniform
+//  in linear light, so the cube holds many more samples in the shadows; the
+//  viewfinder undoes that encoding before sampling.
 
 import CoreGraphics
 import Foundation
 
 enum PreviewLUTBaker {
-    /// Cube edge length: 17³ = 4913 patches, on a 72×72 grid of 11×11 px
-    /// patches inside an 800×800 chart (72 × 11 = 792, padded to 800).
-    static let dimension = 17
-    static let grid = 72
-    static let patch = 11
-    static let chartDimension = 800
+    /// Cube edge length: 32³ = 32768 patches, on a 182×182 grid of 8×8 px
+    /// patches inside a 1472×1472 chart (182 × 8 = 1456, padded to 1472).
+    ///
+    /// The grid is uniform in **linear light**: patch index `k` encodes the
+    /// linear value `k / 31` as sRGB for the chart, so the cube spends many
+    /// more samples on the shadows than a uniform sRGB grid would. The
+    /// viewfinder decodes the camera frame back to linear before sampling it.
+    static let dimension = 32
+    static let grid = 182
+    static let patch = 8
+    static let chartDimension = 1472
 
     /// Bump when the chart layout, input conversion or bake parameters change,
     /// so stale cubes on disk are not reused.
-    static let cacheVersion = "v1"
+    static let cacheVersion = "v2"
 
     // MARK: - the colour chart
 
@@ -35,8 +42,8 @@ enum PreviewLUTBaker {
     /// (linear ProPhoto RGB), top row first.
     ///
     /// Ordering matches the Metal 3D texture the renderer uploads: r fastest,
-    /// then g, then b — so cube index `((b·17 + g)·17 + r)` is patch
-    /// `idx = (b·17 + g)·17 + r`.
+    /// then g, then b — so cube index `((b·32 + g)·32 + r)` is patch
+    /// `idx = (b·32 + g)·32 + r`.
     static func chartPixels() -> (data: [Float], width: Int, height: Int) {
         let dim = chartDimension
         let offset = (dim - grid * patch) / 2
@@ -52,11 +59,11 @@ enum PreviewLUTBaker {
         let maxIdx = Float(dimension - 1)
         var idx = 0
         for b in 0..<dimension {
-            let fb = Double(Float(b) / maxIdx)
+            let fb = Double(linearToSRGB(Float(b) / maxIdx))
             for g in 0..<dimension {
-                let fg = Double(Float(g) / maxIdx)
+                let fg = Double(linearToSRGB(Float(g) / maxIdx))
                 for r in 0..<dimension {
-                    let fr = Double(Float(r) / maxIdx)
+                    let fr = Double(linearToSRGB(Float(r) / maxIdx))
                     let rgb = linearProPhoto(r: fr, g: fg, b: fb)
                     let gx = idx % grid
                     let gy = idx / grid
@@ -83,6 +90,13 @@ enum PreviewLUTBaker {
         c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
     }
 
+    /// Linear light → display sRGB, used to place the linear-light grid points
+    /// on the chart.
+    static func linearToSRGB(_ c: Float) -> Float {
+        let v = min(max(c, 0), 1)
+        return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055
+    }
+
     /// Display sRGB → linear ProPhoto RGB (D50), the engine's input space.
     ///
     /// Product of the standard sRGB→XYZ(D65) matrix, the Bradford D65→D50
@@ -101,8 +115,8 @@ enum PreviewLUTBaker {
     // MARK: - reading the developed chart back
 
     /// Sample the centre of every patch of a developed chart into an
-    /// interleaved RGBA half-float 17³ cube (r fastest, then g, then b),
-    /// ready for `FilmViewfinderRenderer.updateLUT(cube:size:)`.
+    /// interleaved RGBA half-float 32³ cube (r fastest, then g, then b),
+    /// ready for `FilmViewfinderRenderer.updateFilmLUT(cube:size:)`.
     static func extractCube(from cgImage: CGImage) -> [Float16]? {
         let w = cgImage.width
         let h = cgImage.height
@@ -134,10 +148,12 @@ enum PreviewLUTBaker {
             let gy = idx / grid
             let cx = clampPixel(Int((offset + Float(gx * patch) + Float(patch) * 0.5) * scaleX), max: w - 1)
             let cy = clampPixel(Int((offset + Float(gy * patch) + Float(patch) * 0.5) * scaleY), max: h - 1)
-            // Average the clean 5×5 interior so sub-pixel jitter and rounding
-            // in the 16-bit render do not leak into the cube.
-            let x0 = max(cx - 2, 0), x1 = min(cx + 2, w - 1)
-            let y0 = max(cy - 2, 0), y1 = min(cy + 2, h - 1)
+            // Average the clean 3×3 interior so sub-pixel jitter and rounding
+            // in the 16-bit render do not leak into the cube. The window stays
+            // inside an 8 px patch even if the engine renders the chart
+            // slightly downscaled.
+            let x0 = max(cx - 1, 0), x1 = min(cx + 1, w - 1)
+            let y0 = max(cy - 1, 0), y1 = min(cy + 1, h - 1)
             var sumR = 0, sumG = 0, sumB = 0, count = 0
             for py in y0...y1 {
                 let row = py * w
@@ -187,8 +203,71 @@ enum PreviewLUTBaker {
         return true
     }
 
-    // MARK: - disk cache
+    // MARK: - linear grid -> sRGB grid (for Core Image bakes)
 
+    /// Re-sample a cube stored on the linear-light grid onto a uniform sRGB
+    /// grid. The viewfinder samples the linear grid in Metal, but the Core
+    /// Image bakes (Live Photo stills, bursts, video) take a cube in the
+    /// sRGB-encoded domain, so they need the same film response resampled.
+    static func srgbGridCube(fromLinearCube cube: [Float16], size n: Int) -> [Float16] {
+        guard n >= 2, cube.count == n * n * n * 4 else { return cube }
+        let maxIdx = Float(n - 1)
+        var out = [Float16](repeating: 0, count: n * n * n * 4)
+
+        func lookup(_ r: Float, _ g: Float, _ b: Float) -> (Float, Float, Float) {
+            let x = min(max(r, 0), 1) * maxIdx
+            let y = min(max(g, 0), 1) * maxIdx
+            let z = min(max(b, 0), 1) * maxIdx
+            let x0 = Int(x), y0 = Int(y), z0 = Int(z)
+            let x1 = min(x0 + 1, n - 1), y1 = min(y0 + 1, n - 1), z1 = min(z0 + 1, n - 1)
+            let fx = x - Float(x0), fy = y - Float(y0), fz = z - Float(z0)
+            func at(_ i: Int, _ j: Int, _ k: Int) -> (Float, Float, Float) {
+                let p = ((k * n + j) * n + i) * 4
+                return (Float(cube[p]), Float(cube[p + 1]), Float(cube[p + 2]))
+            }
+            var result = (Float(0), Float(0), Float(0))
+            for k in 0..<2 {
+                let wz = k == 0 ? 1 - fz : fz
+                let zz = k == 0 ? z0 : z1
+                for j in 0..<2 {
+                    let wy = j == 0 ? 1 - fy : fy
+                    let yy = j == 0 ? y0 : y1
+                    let w = wy * wz
+                    let c0 = at(x0, yy, zz)
+                    let c1 = at(x1, yy, zz)
+                    result.0 += (c0.0 * (1 - fx) + c1.0 * fx) * w
+                    result.1 += (c0.1 * (1 - fx) + c1.1 * fx) * w
+                    result.2 += (c0.2 * (1 - fx) + c1.2 * fx) * w
+                }
+            }
+            return result
+        }
+
+        var outIndex = 0
+        for bk in 0..<n {
+            let fb = srgbToLinearFloat(Float(bk) / maxIdx)
+            for gi in 0..<n {
+                let fg = srgbToLinearFloat(Float(gi) / maxIdx)
+                for ri in 0..<n {
+                    let fr = srgbToLinearFloat(Float(ri) / maxIdx)
+                    let v = lookup(fr, fg, fb)
+                    out[outIndex] = Float16(min(max(v.0, 0), 1))
+                    out[outIndex + 1] = Float16(min(max(v.1, 0), 1))
+                    out[outIndex + 2] = Float16(min(max(v.2, 0), 1))
+                    out[outIndex + 3] = 1
+                    outIndex += 4
+                }
+            }
+        }
+        return out
+    }
+
+    static func srgbToLinearFloat(_ c: Float) -> Float {
+        let v = min(max(c, 0), 1)
+        return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    }
+
+    // MARK: - disk cache
     private static var cacheDirectory: URL? {
         guard let base = FileManager.default.urls(for: .cachesDirectory,
                                                   in: .userDomainMask).first else {

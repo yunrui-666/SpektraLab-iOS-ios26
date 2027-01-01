@@ -2,15 +2,16 @@
 //
 //  The darkroom's final print is rendered by the physical engine (measured
 //  stock profiles, exposure solving, paper, grain). A viewfinder needs an
-//  answer in one frame at 30 fps, so the camera starts with a small analytic
+//  answer in one frame at 60 fps, so the camera starts with a small analytic
 //  3D LUT per stock and replaces it with the cube baked by the real engine
 //  (`PreviewLUTBaker`) as soon as that is ready. The print that comes out of
 //  the darkroom is always the engine's; this table is only the fast first
 //  guess and the fallback.
 //
-//  Values are sRGB-encoded in and out: the capture session delivers
-//  display-referred frames, and the viewfinder draws them back into the
-//  same space.
+//  Like the engine-baked cube, the grid is uniform in linear light: entry k
+//  stands for linear value k/31, encoded to sRGB before it is graded. Values
+//  are sRGB-encoded in and out: the capture session delivers display-referred
+//  frames, and the viewfinder draws them back into the same space.
 
 import Foundation
 import simd
@@ -29,11 +30,11 @@ enum FilmLookTable {
         var data = [Float16](repeating: 0, count: n * n * n * 4)
         var index = 0
         for b in 0..<n {
-            let fb = Float(b) * step
+            let fb = PreviewLUTBaker.linearToSRGB(Float(b) * step)
             for g in 0..<n {
-                let fg = Float(g) * step
+                let fg = PreviewLUTBaker.linearToSRGB(Float(g) * step)
                 for r in 0..<n {
-                    let fr = Float(r) * step
+                    let fr = PreviewLUTBaker.linearToSRGB(Float(r) * step)
                     let out = look.grade(r: fr, g: fg, b: fb)
                     data[index] = Float16(min(max(out.0, 0), 1))
                     data[index + 1] = Float16(min(max(out.1, 0), 1))

@@ -398,9 +398,14 @@ final class ViewModel: ObservableObject {
     /// File a camera capture and go straight back to the editor (the wash),
     /// with the film picked in the camera as the default. The editor's first
     /// render is the only development pass for the shot.
+    ///
+    /// `grade` carries the rest of the camera look (white balance, tilt-shift,
+    /// style) as a recipe so it is applied after the engine's print in the
+    /// darkroom's own order, and stays editable instead of being baked in.
     func importCapturedPhoto(data: Data, filmStock stock: String,
                              styleID: String? = nil,
                              typeHint: UTType? = .jpeg,
+                             grade: GradeRecipe? = nil,
                              openEditor: Bool = true) async {
         guard libraryBusy == nil else { return }
         guard engine != nil else {
@@ -418,7 +423,11 @@ final class ViewModel: ObservableObject {
                                                          in: engine?.resources ?? SpektraEngine.defaultResources()) {
                     library[index].recipe.printStock = paired
                 }
-                if let styleID {
+                if let grade {
+                    var applied = grade
+                    if applied.styleID == nil { applied.styleID = styleID }
+                    library[index].recipe.grade = applied
+                } else if let styleID {
                     library[index].recipe.grade = Self.styleGrade(styleID)
                 }
                 library[index].isEdited = true
