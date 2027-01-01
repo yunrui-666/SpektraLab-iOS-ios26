@@ -420,7 +420,7 @@ enum OpenDrtEngine {
 
         var wb = SIMD3<Float>(1, 1, 1)
         if abs((kelvin ?? 6500) - 6500) > 0.5 || abs((tint ?? 0)) > 0.5 {
-            wb = GradeRecipe.whiteBalanceGains(kelvin: kelvin ?? 6500, tint: tint ?? 0)
+            wb = PostGrade.whiteBalanceGains(kelvin: kelvin ?? 6500, tint: tint ?? 0)
         }
         let wbActive = abs(wb.x - 1) > 0.001 || abs(wb.y - 1) > 0.001 || abs(wb.z - 1) > 0.001
 
@@ -478,19 +478,17 @@ enum OpenDrtEngine {
     private static func applySpatialOptics(_ px: UnsafeMutablePointer<UInt8>,
                                            width w: Int, height h: Int,
                                            profile p: OpenDrtProfile) {
-        let clarity = min(max(p.clarity, 0), 0.50)
-        let bloom = min(max(p.bloomAmount, 0), 0.85)
-        let vignette = min(max(p.vignette, 0), 0.35)
-        let grainAmp = min(max(0.45 * p.defaultGrainScale * 14, 0), 16)
-        let isMono = p.isMono
-        let needSpatial = clarity > 0.02 || bloom > 0.02
+        let clarity: Float = min(max(p.clarity, 0), 0.50)
+        let bloom: Float = min(max(p.bloomAmount, 0), 0.85)
+        let vignette: Float = min(max(p.vignette, 0), 0.35)
+        let grainAmp: Float = min(max(0.45 * p.defaultGrainScale * 14, 0), 16)
+        let isMono: Bool = p.isMono
+        let needSpatial: Bool = clarity > 0.02 || bloom > 0.02
         guard needSpatial || vignette > 0.01 || grainAmp > 0.25 else { return }
 
-        let invW = 1 / Float(w)
-        let invH = 1 / Float(h)
-        let sw = max(min(w / 10, 280), 48)
-        let sh = max(min(h / 10, 280), 48)
-        let n = sw * sh
+        let sw: Int = max(min(w / 10, 280), 48)
+        let sh: Int = max(min(h / 10, 280), 48)
+        let n: Int = sw * sh
 
         var blurR = [Float](repeating: 0, count: needSpatial ? n : 0)
         var blurG = [Float](repeating: 0, count: needSpatial ? n : 0)
@@ -505,15 +503,19 @@ enum OpenDrtEngine {
                 for sx in 0..<sw {
                     let fx = min(Int((Float(sx) + 0.5) * Float(w) / Float(sw)), w - 1)
                     let i = (fy * w + fx) * 4
-                    let r = Float(px[i]) / 255
-                    let g = Float(px[i + 1]) / 255
-                    let b = Float(px[i + 2]) / 255
+                    let r: Float = Float(px[i]) / 255
+                    let g: Float = Float(px[i + 1]) / 255
+                    let b: Float = Float(px[i + 2]) / 255
                     let o = sy * sw + sx
-                    blurR[o] = r; blurG[o] = g; blurB[o] = b
-                    let lum = 0.299 * r + 0.587 * g + 0.114 * b
-                    let hm = clamp01((lum - 0.64) / 0.36)
-                    let mask = hm * hm * (3 - 2 * hm)
-                    hiR[o] = r * mask; hiG[o] = g * mask; hiB[o] = b * mask
+                    blurR[o] = r
+                    blurG[o] = g
+                    blurB[o] = b
+                    let lum: Float = 0.299 * r + 0.587 * g + 0.114 * b
+                    let hm: Float = clamp01((lum - 0.64) / 0.36)
+                    let mask: Float = hm * hm * (3 - 2 * hm)
+                    hiR[o] = r * mask
+                    hiG[o] = g * mask
+                    hiB[o] = b * mask
                 }
             }
             if clarity > 0.02 {
@@ -522,105 +524,167 @@ enum OpenDrtEngine {
                 boxBlur(&blurB, sw, sh, 3)
             }
             if bloom > 0.02 {
-                boxBlur(&hiR, sw, sh, 6); boxBlur(&hiG, sw, sh, 6); boxBlur(&hiB, sw, sh, 6)
-                boxBlur(&hiR, sw, sh, 5); boxBlur(&hiG, sw, sh, 5); boxBlur(&hiB, sw, sh, 5)
+                boxBlur(&hiR, sw, sh, 6)
+                boxBlur(&hiG, sw, sh, 6)
+                boxBlur(&hiB, sw, sh, 6)
+                boxBlur(&hiR, sw, sh, 5)
+                boxBlur(&hiG, sw, sh, 5)
+                boxBlur(&hiB, sw, sh, 5)
             }
         }
 
-        let grainLut: [Float]
+        var grainLut = [Float](repeating: 0, count: grainAmp > 0.25 ? 1025 : 0)
         if grainAmp > 0.25 {
-            grainLut = (0...1024).map { i in
-                let lum = Float(i) / 1024
-                let mid = min(max(0.20 + 2.05 * sqrtf(max(lum * (1 - lum), 0)), 0.10), 1)
-                let t = clamp01((lum - 0.68) / 0.26)
-                let taper = 1 - t * t * (3 - 2 * t) * 0.85
-                return mid * taper
+            for idx in 0...1024 {
+                let lum: Float = Float(idx) / 1024
+                let prod: Float = lum * (1 - lum)
+                let root: Float = sqrtf(max(prod, 0))
+                let mid: Float = min(max(0.20 + 2.05 * root, 0.10), 1)
+                let t: Float = min(max((lum - 0.68) / 0.26, 0), 1)
+                let taper: Float = 1 - t * t * (3 - 2 * t) * 0.85
+                grainLut[idx] = mid * taper
             }
-        } else {
-            grainLut = []
         }
 
-        let pixelBox = PixelBox(px)
-        let blurRs = blurR, blurGs = blurG, blurBs = blurB
-        let giRs = hiR, giGs = hiG, giBs = hiB
         let baseSeed: UInt32 = 0x5DEECE66
-        let bloomR = p.bloomR, bloomG = p.bloomG, bloomB = p.bloomB
+        let pixelBox = PixelBox(px)
+        let bloomR: Float = p.bloomR
+        let bloomG: Float = p.bloomG
+        let bloomB: Float = p.bloomB
+        let blurRs = blurR
+        let blurGs = blurG
+        let blurBs = blurB
+        let giRs = hiR
+        let giGs = hiG
+        let giBs = hiB
+        let lut = grainLut
 
         DispatchQueue.concurrentPerform(iterations: h) { y in
-            let px = pixelBox.pointer
-            var rng = baseSeed ^ (UInt32(truncatingIfNeeded: y &* -1640531527))
-            if rng == 0 { rng = 0x12345678 }
-            let ny = (Float(y) * invH - 0.5) * 2
-            let ny2 = ny * ny
-            let syF = Float(y) * invH * Float(sh - 1)
-            let sy0 = min(max(Int(syF), 0), sh - 1)
-            let sy1 = min(sy0 + 1, sh - 1)
-            let fy = syF - Float(sy0)
-            let invFy = 1 - fy
-            let r0 = sy0 * sw
-            let r1 = sy1 * sw
+            spatialRow(y, width: w, height: h, sw: sw, sh: sh,
+                       px: pixelBox.pointer,
+                       blurRs: blurRs, blurGs: blurGs, blurBs: blurBs,
+                       giRs: giRs, giGs: giGs, giBs: giBs,
+                       needSpatial: needSpatial, clarity: clarity, bloom: bloom,
+                       bloomR: bloomR, bloomG: bloomG, bloomB: bloomB,
+                       vignette: vignette, grainAmp: grainAmp, grainLut: lut,
+                       isMono: isMono, baseSeed: baseSeed)
+        }
+    }
 
-            var i = y * w * 4
-            for x in 0..<w {
-                var r = Float(px[i]) / 255
-                var g = Float(px[i + 1]) / 255
-                var b = Float(px[i + 2]) / 255
+    private static func spatialRow(_ y: Int, width w: Int, height h: Int,
+                                   sw: Int, sh: Int,
+                                   px: UnsafeMutablePointer<UInt8>,
+                                   blurRs: [Float], blurGs: [Float], blurBs: [Float],
+                                   giRs: [Float], giGs: [Float], giBs: [Float],
+                                   needSpatial: Bool, clarity: Float, bloom: Float,
+                                   bloomR: Float, bloomG: Float, bloomB: Float,
+                                   vignette: Float, grainAmp: Float, grainLut: [Float],
+                                   isMono: Bool, baseSeed: UInt32) {
+        let invW: Float = 1 / Float(w)
+        let invH: Float = 1 / Float(h)
+        let inv127: Float = 1.0 / 127.5
+        let rowHash: UInt32 = UInt32(truncatingIfNeeded: y &* -1640531527)
+        var rng: UInt32 = baseSeed ^ rowHash
+        if rng == 0 { rng = 0x12345678 }
+        let ny: Float = (Float(y) * invH - 0.5) * 2
+        let ny2: Float = ny * ny
+        let syF: Float = Float(y) * invH * Float(sh - 1)
+        let sy0: Int = min(max(Int(syF), 0), sh - 1)
+        let sy1: Int = min(sy0 + 1, sh - 1)
+        let fy: Float = syF - Float(sy0)
+        let invFy: Float = 1 - fy
+        let r0: Int = sy0 * sw
+        let r1: Int = sy1 * sw
 
-                if needSpatial {
-                    let sxF = Float(x) * invW * Float(sw - 1)
-                    let sx0 = min(max(Int(sxF), 0), sw - 1)
-                    let sx1 = min(sx0 + 1, sw - 1)
-                    let fx = sxF - Float(sx0)
-                    let invFx = 1 - fx
-                    let i00 = r0 + sx0, i10 = r0 + sx1, i01 = r1 + sx0, i11 = r1 + sx1
-                    let w00 = invFx * invFy, w10 = fx * invFy, w01 = invFx * fy, w11 = fx * fy
-                    if clarity > 0.02 {
-                        let br = blurRs[i00] * w00 + blurRs[i10] * w10 + blurRs[i01] * w01 + blurRs[i11] * w11
-                        let bg = blurGs[i00] * w00 + blurGs[i10] * w10 + blurGs[i01] * w01 + blurGs[i11] * w11
-                        let bb = blurBs[i00] * w00 + blurBs[i10] * w10 + blurBs[i01] * w01 + blurBs[i11] * w11
-                        let lum = 0.299 * r + 0.587 * g + 0.114 * b
-                        let midW = min(max(4 * lum * (1 - lum), 0.15), 1) * clarity * 0.55
-                        r += (r - br) * midW
-                        g += (g - bg) * midW
-                        b += (b - bb) * midW
-                    }
-                    if bloom > 0.02 {
-                        let hr = (giRs[i00] * w00 + giRs[i10] * w10 + giRs[i01] * w01 + giRs[i11] * w11) * bloom * 0.62 * bloomR
-                        let hg = (giGs[i00] * w00 + giGs[i10] * w10 + giGs[i01] * w01 + giGs[i11] * w11) * bloom * 0.62 * bloomG
-                        let hb = (giBs[i00] * w00 + giBs[i10] * w10 + giBs[i01] * w01 + giBs[i11] * w11) * bloom * 0.62 * bloomB
-                        r = 1 - (1 - clamp01(r)) * (1 - min(max(hr, 0), 0.85))
-                        g = 1 - (1 - clamp01(g)) * (1 - min(max(hg, 0), 0.85))
-                        b = 1 - (1 - clamp01(b)) * (1 - min(max(hb, 0), 0.85))
-                    }
+        var i = y * w * 4
+        for x in 0..<w {
+            var r: Float = Float(px[i]) / 255
+            var g: Float = Float(px[i + 1]) / 255
+            var b: Float = Float(px[i + 2]) / 255
+
+            if needSpatial {
+                let sxF: Float = Float(x) * invW * Float(sw - 1)
+                let sx0: Int = min(max(Int(sxF), 0), sw - 1)
+                let sx1: Int = min(sx0 + 1, sw - 1)
+                let fx: Float = sxF - Float(sx0)
+                let invFx: Float = 1 - fx
+                let i00 = r0 + sx0
+                let i10 = r0 + sx1
+                let i01 = r1 + sx0
+                let i11 = r1 + sx1
+                let w00: Float = invFx * invFy
+                let w10: Float = fx * invFy
+                let w01: Float = invFx * fy
+                let w11: Float = fx * fy
+                if clarity > 0.02 {
+                    let br: Float = blurRs[i00] * w00 + blurRs[i10] * w10 + blurRs[i01] * w01 + blurRs[i11] * w11
+                    let bg: Float = blurGs[i00] * w00 + blurGs[i10] * w10 + blurGs[i01] * w01 + blurGs[i11] * w11
+                    let bb: Float = blurBs[i00] * w00 + blurBs[i10] * w10 + blurBs[i01] * w01 + blurBs[i11] * w11
+                    let lum: Float = 0.299 * r + 0.587 * g + 0.114 * b
+                    let edge: Float = 4 * lum * (1 - lum)
+                    let midW: Float = min(max(edge, 0.15), 1) * clarity * 0.55
+                    r += (r - br) * midW
+                    g += (g - bg) * midW
+                    b += (b - bb) * midW
                 }
-
-                if vignette > 0.01 {
-                    let nx = (Float(x) * invW - 0.5) * 2
-                    let dist2 = min(nx * nx + ny2, 2)
-                    let vf = min(max(1 - dist2 * vignette * 0.34, 0.65), 1)
-                    r *= vf; g *= vf; b *= vf
+                if bloom > 0.02 {
+                    let scale: Float = bloom * 0.62
+                    let sr0: Float = giRs[i00] * w00 + giRs[i10] * w10 + giRs[i01] * w01 + giRs[i11] * w11
+                    let sg0: Float = giGs[i00] * w00 + giGs[i10] * w10 + giGs[i01] * w01 + giGs[i11] * w11
+                    let sb0: Float = giBs[i00] * w00 + giBs[i10] * w10 + giBs[i01] * w01 + giBs[i11] * w11
+                    let hr: Float = sr0 * scale * bloomR
+                    let hg: Float = sg0 * scale * bloomG
+                    let hb: Float = sb0 * scale * bloomB
+                    let hrc: Float = min(max(hr, 0), 0.85)
+                    let hgc: Float = min(max(hg, 0), 0.85)
+                    let hbc: Float = min(max(hb, 0), 0.85)
+                    r = 1 - (1 - clamp01(r)) * (1 - hrc)
+                    g = 1 - (1 - clamp01(g)) * (1 - hgc)
+                    b = 1 - (1 - clamp01(b)) * (1 - hbc)
                 }
-
-                if grainAmp > 0.25 {
-                    let lumIdx = min(max(Int((0.299 * r + 0.587 * g + 0.114 * b) * 1024), 0), 1024)
-                    let weight = grainLut[lumIdx]
-                    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5
-                    let n1 = (Float(rng & 0xFF) * (1.0 / 127.5)) - 1
-                    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5
-                    let n2 = (Float(rng & 0xFF) * (1.0 / 127.5)) - 1
-                    let lumaNoise = (n1 + n2) * 0.50 * grainAmp * weight * 0.82
-                    let chromaJitter: Float = isMono ? 0 : ((Float((rng >> 8) & 0xFF) * (1.0 / 127.5)) - 1) * grainAmp * weight * 0.08
-                    px[i] = UInt8(min(max(r * 255 + lumaNoise + chromaJitter, 0), 255) + 0.5)
-                    px[i + 1] = UInt8(min(max(g * 255 + lumaNoise, 0), 255) + 0.5)
-                    px[i + 2] = UInt8(min(max(b * 255 + lumaNoise - chromaJitter * 0.7, 0), 255) + 0.5)
-                } else {
-                    px[i] = UInt8(min(max(r * 255, 0), 255) + 0.5)
-                    px[i + 1] = UInt8(min(max(g * 255, 0), 255) + 0.5)
-                    px[i + 2] = UInt8(min(max(b * 255, 0), 255) + 0.5)
-                }
-                px[i + 3] = 255
-                i += 4
             }
+
+            if vignette > 0.01 {
+                let nx: Float = (Float(x) * invW - 0.5) * 2
+                let d2: Float = min(nx * nx + ny2, 2)
+                let vf: Float = min(max(1 - d2 * vignette * 0.34, 0.65), 1)
+                r *= vf
+                g *= vf
+                b *= vf
+            }
+
+            var outR: Float = r * 255
+            var outG: Float = g * 255
+            var outB: Float = b * 255
+
+            if grainAmp > 0.25 {
+                let lumValue: Float = 0.299 * r + 0.587 * g + 0.114 * b
+                let lumIdx: Int = min(max(Int(lumValue * 1024), 0), 1024)
+                let weight: Float = grainLut[lumIdx]
+                rng ^= rng << 13
+                rng ^= rng >> 17
+                rng ^= rng << 5
+                let n1: Float = Float(rng & 0xFF) * inv127 - 1
+                rng ^= rng << 13
+                rng ^= rng >> 17
+                rng ^= rng << 5
+                let n2: Float = Float(rng & 0xFF) * inv127 - 1
+                let lumaNoise: Float = (n1 + n2) * 0.50 * grainAmp * weight * 0.82
+                var chromaJitter: Float = 0
+                if !isMono {
+                    let jitter: Float = Float((rng >> 8) & 0xFF) * inv127 - 1
+                    chromaJitter = jitter * grainAmp * weight * 0.08
+                }
+                outR += lumaNoise + chromaJitter
+                outG += lumaNoise
+                outB += lumaNoise - chromaJitter * 0.7
+            }
+
+            px[i] = UInt8(min(max(outR, 0), 255) + 0.5)
+            px[i + 1] = UInt8(min(max(outG, 0), 255) + 0.5)
+            px[i + 2] = UInt8(min(max(outB, 0), 255) + 0.5)
+            px[i + 3] = 255
+            i += 4
         }
     }
 
