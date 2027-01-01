@@ -120,11 +120,6 @@ final class CanvasRenderer: NSObject, MTKViewDelegate {
         uploadFrame()
     }
 
-    /// The working space → display transform.
-    func setTransform(_ transform: OutputTransform) {
-        self.transform = transform
-        uploadTransform()
-    }
 
     /// Copy the transform into the shared buffer the shader reads.
     private func uploadTransform() {

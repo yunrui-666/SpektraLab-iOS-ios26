@@ -401,7 +401,6 @@ final class FolioBookRenderer: NSObject, @preconcurrency MTKViewDelegate {
     /// alone let a freed page bitmap's address be reused by a different page,
     /// which showed the wrong artwork on a face.
     private var textures: [ObjectIdentifier: (cg: CGImage, tex: MTLTexture)] = [:]
-    private var lastSig: String = ""
 
     // Double-buffered vertex/index buffers: page turns draw at 60 fps, so the
     // per-frame makeBuffer allocation was replaced by reused shared buffers.

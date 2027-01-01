@@ -300,18 +300,8 @@ final class SpektraEngine: @unchecked Sendable {
         String(cString: spk_last_error(engine))
     }
 
-    /// The `capabilities` block, verbatim — the engine's own statement of what
-    /// it is, not a re-encoding of it.
-    var capabilitiesJSON: String { String(cString: spk_capabilities(engine)) }
 
-    /// The engine's parameter schema, verbatim.
-    var paramsSchemaJSON: String { String(cString: spk_params_schema(engine)) }
 
-    /// Build identity: version, math mode, and whether the fast-math probe
-    /// agreed with it. Worth showing in About: a metallib built without
-    /// safe-math is a silent correctness problem, and the engine refuses to
-    /// start on one.
-    static var buildInfo: String { String(cString: spk_build_info()) }
 
     // MARK: JSON helpers
 
@@ -396,27 +386,6 @@ final class SpektraEngine: @unchecked Sendable {
         return try decode(out, as: SetParamsReply.self)
     }
 
-    /// The session's current parameters.
-    func getParams() throws -> [String: ParamValue] {
-        guard let session else { throw EngineError.failed(status: -1, message: "no session is open") }
-        var out: UnsafeMutablePointer<CChar>?
-        guard spk_get_params(session, &out) == EngineStatus.ok else {
-            throw EngineError.failed(status: -1, message: lastError)
-        }
-        guard let out else { return [:] }
-        defer { spk_string_free(out) }
-        let data = Data(bytes: out, count: strlen(out))
-        // The reply is `{"params": {...}}`; the caller wants the inner object.
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let params = obj["params"] as? [String: Any] else { return [:] }
-        var result: [String: ParamValue] = [:]
-        for (key, value) in params {
-            if let v = value as? Bool { result[key] = .bool(v) }
-            else if let v = value as? NSNumber { result[key] = .number(v.doubleValue) }
-            else if let v = value as? String { result[key] = .string(v) }
-        }
-        return result
-    }
 
     /// Compute the enlarger's print exposure and filter pack.
     ///
@@ -433,19 +402,6 @@ final class SpektraEngine: @unchecked Sendable {
         return try decode(out, as: SolveReply.self)
     }
 
-    /// Pay the fixed per-stock-pair setup before the user is looking, so the
-    /// first preview is not the slow one. Idempotent.
-    func warmUp(filmStock: String, printStock: String) throws {
-        var out: UnsafeMutablePointer<CChar>?
-        guard filmStock.withCString({ film in
-            printStock.withCString { paper in
-                spk_warm_up(engine, film, paper, &out)
-            }
-        }) == EngineStatus.ok else {
-            throw EngineError.failed(status: -1, message: lastError)
-        }
-        if let out { spk_string_free(out) }
-    }
 
     // MARK: - rendering
 
@@ -580,9 +536,6 @@ final class SpektraEngine: @unchecked Sendable {
         }
     }
 
-    /// The engine's own memory accounting, as JSON. Useful in a diagnostics
-    /// screen: the engine's holding is `pool.total_bytes + persistent.bytes`.
-    var memoryReportJSON: String { String(cString: spk_memory_report(engine)) }
 }
 
 // MARK: - Pixel carriers

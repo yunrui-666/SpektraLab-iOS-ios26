@@ -213,7 +213,6 @@ final class FilmCameraController: NSObject, ObservableObject {
     @Published private(set) var zoomDisplay: CGFloat = 1
     @Published private(set) var countdown = 0
     @Published private(set) var isCapturing = false
-    @Published private(set) var focusLocked = false
     @Published var flash: FlashSetting = .off
     @Published var timerSeconds = 0
     /// Whether the viewfinder applies the selected film's LUT.
@@ -383,7 +382,6 @@ final class FilmCameraController: NSObject, ObservableObject {
             return false
         }
         self.device = device
-        focusLocked = false
         exposureBias = 0
 
         if !outputsAttached {
@@ -1122,7 +1120,6 @@ final class FilmCameraController: NSObject, ObservableObject {
                 device.exposureMode = .continuousAutoExposure
             }
             device.unlockForConfiguration()
-            focusLocked = false
         } catch {
             return
         }
@@ -1153,54 +1150,7 @@ final class FilmCameraController: NSObject, ObservableObject {
         }
     }
 
-    /// AE/AF lock at the middle of the viewfinder (the lock button's action).
-    func lockFocusAndExposure() {
-        guard let device else { return }
-        let center = devicePoint(fromViewPoint: CGPoint(x: 0.5, y: 0.5),
-                                 viewSize: CGSize(width: 1, height: 1)) ?? CGPoint(x: 0.5, y: 0.5)
-        do {
-            try device.lockForConfiguration()
-            if device.isFocusPointOfInterestSupported,
-               device.isFocusModeSupported(.locked) {
-                device.focusPointOfInterest = center
-                device.focusMode = .locked
-            }
-            if device.isExposurePointOfInterestSupported,
-               device.isExposureModeSupported(.locked) {
-                device.exposurePointOfInterest = center
-                device.exposureMode = .locked
-            }
-            if device.isWhiteBalanceModeSupported(.locked) {
-                device.whiteBalanceMode = .locked
-            }
-            device.unlockForConfiguration()
-            focusLocked = true
-        } catch {
-            return
-        }
-    }
 
-    func unlockFocusAndExposure() {
-        guard let device, focusLocked else { return }
-        do {
-            try device.lockForConfiguration()
-            if device.isFocusModeSupported(.continuousAutoFocus) {
-                device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
-                device.focusMode = .continuousAutoFocus
-            }
-            if device.isExposureModeSupported(.continuousAutoExposure) {
-                device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
-                device.exposureMode = .continuousAutoExposure
-            }
-            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
-                device.whiteBalanceMode = .continuousAutoWhiteBalance
-            }
-            device.unlockForConfiguration()
-            focusLocked = false
-        } catch {
-            return
-        }
-    }
 
     func selectLens(_ id: String) {
         guard let stop = lensStops.first(where: { $0.id == id }), let device else { return }
@@ -1657,30 +1607,7 @@ extension FilmCameraController: AVCapturePhotoCaptureDelegate {
         return buffer as Data
     }
 
-    private static func applyingTiltShift(_ data: Data, strength: Double) -> Data {
-        guard let image = CIImage(data: data) else { return data }
-        let tilted = PostGrade.tiltShift(image, strength: strength)
-        guard let cg = PostGrade.context.createCGImage(tilted, from: image.extent) else { return data }
-        return UIImage(cgImage: cg).jpegData(compressionQuality: 0.95) ?? data
-    }
 
-    /// Bake the colour temperature / tint gains into the capture, so the
-    /// print carries the same white balance as the viewfinder.
-    private static func applyingWhiteBalance(_ data: Data, gains: SIMD3<Float>) -> Data {
-        if abs(gains.x - 1) < 0.001, abs(gains.y - 1) < 0.001, abs(gains.z - 1) < 0.001 {
-            return data
-        }
-        guard let image = CIImage(data: data),
-              let filter = CIFilter(name: "CIColorMatrix") else { return data }
-        filter.setValue(image, forKey: kCIInputImageKey)
-        filter.setValue(CIVector(x: CGFloat(gains.x), y: 0, z: 0, w: 0), forKey: "inputRVector")
-        filter.setValue(CIVector(x: 0, y: CGFloat(gains.y), z: 0, w: 0), forKey: "inputGVector")
-        filter.setValue(CIVector(x: 0, y: 0, z: CGFloat(gains.z), w: 0), forKey: "inputBVector")
-        filter.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
-        guard let output = filter.outputImage,
-              let cgImage = CIContext().createCGImage(output, from: output.extent) else { return data }
-        return UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.95) ?? data
-    }
 
     /// The second exposure blended over the first in light (胶片加光 / 剪影滤色 /
     /// 高光透叠 / 暗影压叠 / 梦境融合).

@@ -86,8 +86,6 @@ final class FolioRenderCache: @unchecked Sendable {
     static let shared = FolioRenderCache()
 
     private let cache = NSCache<NSString, UIImage>()
-    private let sigLock = NSLock()
-    private var sigMemo: [String: String] = [:]
 
     private init() {
         cache.countLimit = 120

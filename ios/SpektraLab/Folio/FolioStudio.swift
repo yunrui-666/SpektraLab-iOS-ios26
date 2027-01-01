@@ -306,8 +306,7 @@ final class FolioStudioModel: ObservableObject {
         let target = pickerTarget
         Task { @MainActor [weak self] in
             guard let self = self else { return }
-            let loaded = await model.loadBinderySources(ids: ids)
-            let images = loaded.map { $0.image }
+            let images = await model.loadPrintImages(ids: ids)
             if target == .draft {
                 self.addDraftPhotos(images)
             } else {

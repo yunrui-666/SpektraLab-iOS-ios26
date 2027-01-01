@@ -221,31 +221,15 @@ final class FolioRenderState {
     var toRightSheets: Int = 0
     var progress: Float = 0
     var direction: Int = 1
-    var grab: Float = 0.73
     /// Camera elevation blend: 0 = reading (0.90 rad), 1 = overhead editing (1.54 rad).
     var flat: Float = 0
 
-    /// Signature of everything that changes geometry (camera-only glides keep the mesh).
-    func meshSignature() -> String {
-        var s = "\(ObjectIdentifier(self).hashValue)|\(binding.rawValue)|\(coverMaterial.rawValue)|\(paperMaterial.rawValue)|"
-        s += "\(surface.rawValue)|\(deskColor ?? 0)|\(coverColor)|\(paperColor)|\(totalSheets)|\(single)|"
-        s += "\(fromClosed)|\(fromLeftSheets)|\(fromRightSheets)|\(turning)|\(toClosed)|\(toLeftSheets)|\(toRightSheets)|"
-        s += "\(Int(progress * 2000))|\(direction)|\(Int(grab * 1000))|"
-        s += "\(artKey(coverBitmap))|\(artKey(fromLeft))|\(artKey(fromRight))|\(artKey(toLeft))|\(artKey(toRight))"
-        return s
-    }
-
-    private func artKey(_ img: CGImage?) -> String {
-        guard let img = img else { return "-" }
-        return "\(UInt(bitPattern: ObjectIdentifier(img).hashValue))x\(img.width)x\(img.height)"
-    }
 }
 
 // MARK: - engine
 
 enum FolioEngine {
     static let pageWidthMM: Float = 180
-    static let pageHeightMM: Float = 240
     static let halfHeightMM: Float = 120
     static let deskClearanceMM: Float = 0.22
     static let pageCornerMM: Float = 2.5
@@ -364,47 +348,6 @@ enum FolioEngine {
                            distance: distance,
                            elevation: elevation,
                            fov: fov)
-    }
-
-    /// Maps a touch on the tilted 3D book back onto the overhead 2D layout space.
-    static func layoutPoint(x: Float, y: Float, rightPage: CGRect, viewW: Float, viewH: Float,
-                            surface: Float, plane: Float, flat: Float) -> CGPoint {
-        if flat >= 0.999 || viewW <= 1 || viewH <= 1 { return CGPoint(x: CGFloat(x), y: CGFloat(y)) }
-        let cam = camera(rightPage: rightPage, viewW: viewW, viewH: viewH, surface: surface, flat: flat)
-        let pitch = min(max(cam.elevation, 0.06), 1.54)
-        let ex = cam.targetX
-        let ey = cam.targetY + cam.distance * sinf(pitch)
-        let ez = cam.targetZ + cam.distance * cosf(pitch)
-
-        var bx = ex - cam.targetX, by = ey - cam.targetY, bz = ez - cam.targetZ
-        let bl = max(sqrtf(bx * bx + by * by + bz * bz), 1e-6)
-        bx /= bl; by /= bl; bz /= bl
-        var rx = bz, rz = -bx
-        let rl = max(sqrtf(rx * rx + rz * rz), 1e-6)
-        rx /= rl; rz /= rl
-        let ry: Float = 0
-        let ux = by * rz - bz * ry
-        let uy = bz * rx - bx * rz
-        let uz = bx * ry - by * rx
-
-        let half = tanf(cam.fov * 0.5)
-        let aspect = viewW / viewH
-        let ndcX = (x / viewW) * 2 - 1
-        let ndcY = 1 - (y / viewH) * 2
-
-        var rayX = -bx + rx * ndcX * half * aspect + ux * ndcY * half
-        var rayY = -by + ry * ndcX * half * aspect + uy * ndcY * half
-        var rayZ = -bz + rz * ndcX * half * aspect + uz * ndcY * half
-        let rayL = max(sqrtf(rayX * rayX + rayY * rayY + rayZ * rayZ), 1e-6)
-        rayX /= rayL; rayY /= rayL; rayZ /= rayL
-
-        if rayY >= -1e-4 { return CGPoint(x: CGFloat(x), y: CGFloat(y)) }
-        let t = (plane - ey) / rayY
-        let hitX = ex + rayX * t
-        let hitZ = ez + rayZ * t
-        let k = Float(rightPage.width) / pageWidthMM
-        return CGPoint(x: CGFloat(Float(rightPage.minX) + hitX * k),
-                       y: CGFloat(Float(rightPage.midY) + hitZ * k))
     }
 
     // MARK: light
@@ -975,13 +918,4 @@ struct FolioReadingPages: Equatable {
         return out
     }
 
-    static func singlePages(_ pageCount: Int) -> [FolioReadingPages] {
-        (0...max(0, pageCount)).map { i in
-            if i == 0 {
-                return FolioReadingPages(left: nil, right: 0, closed: true, leftSheets: 0, rightSheets: max(1, pageCount))
-            }
-            return FolioReadingPages(left: i >= 2 ? i - 1 : nil, right: i, closed: false,
-                                     leftSheets: i - 1, rightSheets: max(1, pageCount - i + 1))
-        }
-    }
 }

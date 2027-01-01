@@ -118,16 +118,11 @@ final class ViewModel: ObservableObject {
     /// it, and the wall dims it while the recipe is on the clipboard.
     @Published private(set) var recipeSourcePhotoID: UUID?
 
-    var editingPhoto: LibraryPhoto? {
-        guard let id = editingPhotoID else { return nil }
-        return library.first { $0.id == id }
-    }
 
     /// The stocks, in the order the scrolling strip shows them.
     var films: [Stock] { catalog.films + catalog.slides }
     var papers: [Stock] { catalog.papers }
 
-    var isNoEffect: Bool { filmStock == StockCatalog.noEffectID }
 
     var currentFilmName: String {
         if filmStock == StockCatalog.noEffectID { return StockCatalog.noEffectStock.name }
@@ -176,11 +171,6 @@ final class ViewModel: ObservableObject {
                       parts.day ?? 1)
     }
 
-    /// A rebate date needs the film edge around the gate. Without it the
-    /// engine prints the date in the picture instead.
-    var effectiveDateBackPlacement: DateBackPlacement {
-        filmBorderEnabled ? dateBackPlacement : .frame
-    }
 
     /// Enough state to diagnose an engine failure without a debugger.
     var diagnostics: String {
@@ -195,8 +185,6 @@ final class ViewModel: ObservableObject {
         ].joined(separator: "\n")
     }
 
-    /// The picked photo, kept so it can be re-decoded at full size for export.
-    private var pickedItem: PhotosPickerItem?
     private var originalTypeHint: UTType?
     /// Whether the open source is a camera RAW (DNG/NEF/ARW…) rather than a
     /// camera-processed JPEG/HEIC. Only RAW keeps the engine's meter.
@@ -301,23 +289,6 @@ final class ViewModel: ObservableObject {
         }
     }
 
-    /// Puts the previous run's crash on screen, so it does not take another
-    /// cycle of "it just closes" to find out what happened.
-    private func reportPreviousCrash() {
-        guard let crash = CrashLog.take() else { return }
-        state = .failed("上次异常退出：\(crash)")
-        statusText = "上次异常退出 · \(crash)"
-        // Send the note to the server as a diagnostic row, the way the
-        // Android build files its crash trail, so "it just closes" leaves a
-        // trace outside the phone.
-        DebugSink.note("crash", crash)
-        let body = "One Photo iOS \(OwnServer.versionText)\n"
-            + "device=\(DeviceReport.machineModel()) · \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)\n"
-            + "ref=\(DebugSink.ref)\n\(crash)"
-        Task.detached {
-            _ = await DebugSink.send(tag: "crash", name: "crash.txt", body: body)
-        }
-    }
 
     // MARK: - importing
 
@@ -1241,21 +1212,6 @@ final class ViewModel: ObservableObject {
         scheduleEffectRender()
     }
 
-    /// Drop every finishing control: style, white balance, HSL/curve,
-    /// tilt-shift and the crop/rotate geometry.
-    func clearGrade() {
-        styleID = nil
-        kelvin = 6500
-        tintTone = 0
-        tiltShift = 0
-        hsl = [:]
-        curve = ToneCurve.neutral
-        quarterTurns = 0
-        flipH = false
-        flipV = false
-        cropAspectPreset = .original
-        reloadPreviewForFilmEffect()
-    }
 
     // MARK: - frame finish (rebate / white frame / EXIF plaque)
 
@@ -1594,38 +1550,48 @@ final class ViewModel: ObservableObject {
 
     // MARK: - bindery studio
 
-    /// Full-quality prints for the bindery studio: every selected photograph
-    /// rendered with its look, capped at 2400 px on the long edge so a whole
-    /// selection can sit in memory while the studio composes. A photograph
-    /// whose engine render fails falls back to its wall thumbnail.
+    /// Full-quality prints for the book studio's photo picker: every selected
+    /// photograph rendered with its look, capped at 2400 px on the long edge so
+    /// a whole selection can sit in memory while the studio composes. A
+    /// photograph whose engine render fails falls back to its wall thumbnail.
     @MainActor
-    func loadBinderySources(ids: [UUID]) async -> [BinderySource] {
+    func loadPrintImages(ids: [UUID]) async -> [UIImage] {
         let targets = ids.compactMap { id in library.first { $0.id == id } }
-        var out: [BinderySource] = []
+        var out: [UIImage] = []
         for (offset, photo) in targets.enumerated() {
             libraryBusy = "正在准备照片 \(offset + 1)/\(targets.count)"
-            let film = photo.recipe.filmStock == StockCatalog.noEffectID
-                ? "原片 ORIGINAL"
-                : filmName(for: photo.recipe.filmStock)
-            let paper = photo.recipe.filmStock == StockCatalog.noEffectID
-                ? "原始照片"
-                : (papers.first { $0.id == photo.recipe.printStock }?.name ?? photo.recipe.printStock)
             var image = photo.thumbnail
             do {
                 let cg = try await renderFullPrint(photo: photo, recipe: photo.recipe)
                 let capped = await Task.detached(priority: .userInitiated) {
-                    BinderyArt.downscale(cg, maxLongEdge: 2400)
+                    Self.downscale(cg, maxLongEdge: 2400)
                 }.value
                 image = UIImage(cgImage: capped, scale: 1, orientation: .up)
             } catch {
                 // keep the wall thumbnail; the studio still composes
             }
-            out.append(BinderySource(id: photo.id, image: image,
-                                     film: film, paper: paper, date: photo.createdAt))
+            out.append(image)
             await Task.yield()
         }
         libraryBusy = nil
         return out
+    }
+
+    /// Long-edge cap for a print handed to a studio.
+    nonisolated private static func downscale(_ image: CGImage, maxLongEdge: CGFloat) -> CGImage {
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let m = max(w, h)
+        guard m > maxLongEdge, maxLongEdge > 0 else { return image }
+        let k = maxLongEdge / m
+        let nw = max(1, Int(w * k)), nh = max(1, Int(h * k))
+        guard let ctx = CGContext(data: nil, width: nw, height: nh, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return image
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(nw), height: CGFloat(nh)))
+        return ctx.makeImage() ?? image
     }
 
     /// A short shareable code carrying the look currently on the canvas.

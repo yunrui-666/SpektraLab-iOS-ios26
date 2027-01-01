@@ -18,22 +18,12 @@ enum BookBinding: String, Codable, CaseIterable, Sendable {
         case .booklet: return "骑马钉小志"
         }
     }
-    var paperThickness: CGFloat {
-        switch self { case .cloth: return 0.18; case .layflat: return 1.02; case .booklet: return 0.12 }
-    }
     var boardThickness: CGFloat {
         switch self { case .cloth: return 2.8; case .layflat: return 2.2; case .booklet: return 0.42 }
-    }
-    var flex: CGFloat {
-        switch self { case .cloth: return 1.38; case .layflat: return 0.21; case .booklet: return 1.75 }
-    }
-    var gutterStrength: CGFloat {
-        switch self { case .cloth: return 0.22; case .layflat: return 0.055; case .booklet: return 0.12 }
     }
     var settleTime: CGFloat {
         switch self { case .cloth: return 0.48; case .layflat: return 0.62; case .booklet: return 0.39 }
     }
-    var isRigidCover: Bool { self != .booklet }
     func overhang(_ scale: CGFloat) -> CGFloat { scale * (self == .booklet ? 0.9 : 2.1) }
 
     static func ofRaw(_ s: String?) -> BookBinding {
@@ -240,11 +230,6 @@ struct BookPhoto: Codable, Identifiable, Sendable {
     var edge: PhotoEdge = .original
     var edgeAmount: CGFloat = 0.56
 
-    mutating func copyStyle(from o: BookPhoto) {
-        zoom = o.zoom; x = o.x; y = o.y; rotation = o.rotation
-        placement = o.placement; finish = o.finish; opacity = o.opacity
-        edge = o.edge; edgeAmount = o.edgeAmount
-    }
 }
 
 struct BookPage: Codable, Identifiable, Sendable {

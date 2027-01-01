@@ -178,20 +178,6 @@ final class StyleLUTLibrary: @unchecked Sendable {
         return (data, cube.size)
     }
 
-    /// Bake a style into a JPEG. Returns nil when the style or image cannot be
-    /// processed, so the caller can fall back to the ungraded frame.
-    func applyLUT(to data: Data, styleID: String) -> Data? {
-        guard let image = CIImage(data: data),
-              let cube = rgbaCubeData(for: styleID),
-              let filter = CIFilter(name: "CIColorCube") else { return nil }
-        filter.setValue(image, forKey: kCIInputImageKey)
-        filter.setValue(cube.size, forKey: "inputCubeDimension")
-        filter.setValue(cube.data, forKey: "inputCubeData")
-        guard let output = filter.outputImage else { return nil }
-        let context = CIContext(options: [.workingColorSpace: CGColorSpaceCreateDeviceRGB()])
-        guard let cgImage = context.createCGImage(output, from: output.extent) else { return nil }
-        return UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.95)
-    }
 }
 
 /// The sheet that picks a custom look from the 22-style library.

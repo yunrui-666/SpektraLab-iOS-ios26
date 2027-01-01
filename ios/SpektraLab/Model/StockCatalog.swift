@@ -58,9 +58,6 @@ struct Stock: Identifiable, Hashable, Sendable {
         }
     }
 
-    /// Whether this stock can be printed: a slide film's `spk_render_digital_
-    /// intermediate` has none, and the engine refuses it with `SPK_ERR_USER`.
-    var isPrintable: Bool { type == .negative }
 }
 
 /// Every stock the bundle carries.
@@ -75,8 +72,6 @@ struct StockCatalog: Sendable {
     let papers: [Stock]
     let slides: [Stock]
 
-    /// Every film that can be printed, negative and slide alike.
-    var printableFilms: [Stock] { films }
 
     /// The catalogue, read from `resources/profiles`.
     ///

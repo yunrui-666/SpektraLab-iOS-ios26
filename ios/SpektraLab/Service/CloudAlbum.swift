@@ -91,10 +91,6 @@ final class CloudAlbumService: ObservableObject {
         start()
     }
 
-    /// The "立即同步" button in Settings: bypass the foreground throttle.
-    func syncNow() {
-        kick(force: true)
-    }
 
     private func start() {
         lastKick = Date()

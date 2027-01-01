@@ -96,7 +96,6 @@ enum FilmRebateStyle: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var isRebate: Bool { self != .off }
 }
 
 enum FilmRebateRenderer {
