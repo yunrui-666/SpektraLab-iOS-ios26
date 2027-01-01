@@ -194,8 +194,19 @@ jobs:
           fi
           echo "asset: $(du -h "$asset" | cut -f1)"
           gh release view engine-assets >/dev/null 2>&1 || gh release create engine-assets --title "Engine assets" --notes "Baked engine resources, downloaded by the app on first launch. The IPA does not carry them: a 15 MB payload inside the .app makes a side-loading installer fail with Failed to get bundle ID."
-          gh release upload engine-assets "$asset" --clobber
-          echo "published to the engine-assets release"
+          # The release API intermittently answers HTTP 500 on upload; that
+          # must not fail a build whose engine assets are unchanged.
+          ok=0
+          for attempt in 1 2 3; do
+            if gh release upload engine-assets "$asset" --clobber; then ok=1; break; fi
+            echo "engine-assets upload attempt $attempt failed; retrying"
+            sleep 15
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::warning::could not re-upload engine assets; the existing release asset stays in use"
+          else
+            echo "published to the engine-assets release"
+          fi
 
       - name: App icon
         run: |
