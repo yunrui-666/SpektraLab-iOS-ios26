@@ -591,7 +591,7 @@ final class FilmCameraController: NSObject, ObservableObject {
     /// screen replaces it with the engine-baked cube as soon as it is ready.
     func setPreviewFilm(_ stock: Stock?) {
         selectedDrtID = nil
-        renderer.setFilmFx(grain: 1, halation: 1, glare: 1)
+        renderer.setFilmFx(grain: 0, halation: 0, glare: 0)
         guard selectedStyleID == nil else { return }
         guard let stock else {
             previewCube = nil
@@ -649,7 +649,7 @@ final class FilmCameraController: NSObject, ObservableObject {
         if id != nil { selectedDrtID = nil }
         guard let id, let cube = StyleLUTLibrary.shared.halfCubeRGBA(for: id) else {
             renderer.updateStyleLUT(cube: nil, size: 17)
-            renderer.setFilmFx(grain: 1, halation: 1, glare: 1)
+            renderer.setFilmFx(grain: 0, halation: 0, glare: 0)
             return
         }
         renderer.updateStyleLUT(cube: cube.data, size: cube.size)
@@ -668,7 +668,7 @@ final class FilmCameraController: NSObject, ObservableObject {
     func setOpenDrtLook(_ id: String?) {
         selectedDrtID = id
         guard let id, let profile = OpenDrtEngine.profile(id) else {
-            renderer.setFilmFx(grain: 1, halation: 1, glare: 1)
+            renderer.setFilmFx(grain: 0, halation: 0, glare: 0)
             renderer.updateFilmLUT(cube: nil, size: PreviewLUTBaker.dimension)
             previewCube = nil
             previewCubeSRGB = nil

@@ -9,6 +9,7 @@ struct ToolboxScreen: View {
 
     @State private var showFolio = false
     @State private var showPolaroid = false
+    @State private var showDoubleExposure = false
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
@@ -39,6 +40,15 @@ struct ToolboxScreen: View {
                             showPolaroid = true
                         }
                         toolCard(
+                            icon: "square.on.square",
+                            title: "重曝工坊",
+                            detail: "双图叠印 · 滤色 / 变亮 / 变暗 / 叠加 / 平均",
+                            badge: "新功能",
+                            accent: Color(red: 0.78, green: 0.58, blue: 0.95)
+                        ) {
+                            showDoubleExposure = true
+                        }
+                        toolCard(
                             icon: "sparkles",
                             title: "更多工具",
                             detail: "持续移植中，敬请期待",
@@ -63,6 +73,10 @@ struct ToolboxScreen: View {
         .fullScreenCover(isPresented: $showPolaroid) {
             PolaroidLabScreen(onClose: { showPolaroid = false })
                 .preferredColorScheme(.light)
+        }
+        .fullScreenCover(isPresented: $showDoubleExposure) {
+            DoubleExposureStudio(onClose: { showDoubleExposure = false })
+                .environmentObject(model)
         }
     }
 

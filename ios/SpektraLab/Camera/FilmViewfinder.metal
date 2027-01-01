@@ -121,10 +121,13 @@ static float3 vfGradeAt(float2 display,
             return c * u.wbTilt.xyz;
         }
     }
+    // White balance first on the camera frame, then the film cube, then the
+    // style cube - the original viewfinder order, so the preview matches the
+    // version before the v29 reorder (same result the darkroom prints).
+    c = clamp(c * u.wbTilt.xyz, 0.0, 1.0);
     if (u.look.x > 0.5) {
         c = vfFilmLook(filmLUT, lutSampler, u.look.y, c);
     }
-    c = c * u.wbTilt.xyz;
     if (u.look.z > 0.5) {
         c = vfStyleLook(styleLUT, lutSampler, u.look.w, c);
     }

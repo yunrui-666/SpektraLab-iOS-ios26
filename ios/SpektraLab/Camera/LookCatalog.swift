@@ -29,7 +29,7 @@ enum LookCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
 
 /// Which engine develops a look.
 enum LookEngine: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case drt, film, style
+    case drt, film, style, fotufilm
 
     var id: String { rawValue }
 
@@ -39,6 +39,7 @@ enum LookEngine: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .drt: return "直出"
         case .film: return "暗房"
         case .style: return "LUT"
+        case .fotufilm: return "银盐"
         }
     }
 
@@ -47,6 +48,7 @@ enum LookEngine: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .drt: return "数码直出"
         case .film: return "暗房胶片"
         case .style: return "特调 LUT"
+        case .fotufilm: return "Fotufilm 银盐"
         }
     }
 }
@@ -132,7 +134,19 @@ final class LookStore: ObservableObject {
                                  isMono: stock.monochrome, stock: stock))
         }
 
-        // 3) Custom LUT styles.
+        // 3) Fotufilm 47 silver stocks (developed by the matching darkroom
+        //    stock; see FotufilmCatalog).
+        for stock in FotufilmCatalog.stocks {
+            let mapped = films.first { $0.id == stock.spkStock }
+            list.append(LookItem(id: "fotufilm:\(stock.id)", engine: .fotufilm,
+                                 nativeID: stock.id, name: stock.name,
+                                 brand: stock.brand, subtitle: stock.subtitle,
+                                 category: stock.category, accentHex: stock.accentHex,
+                                 shortTag: stock.shortTag, isMono: stock.isMono,
+                                 stock: mapped))
+        }
+
+        // 4) Custom LUT styles.
         for style in StyleLUTLibrary.shared.styles {
             list.append(LookItem(id: "lut:\(style.id)", engine: .style,
                                  nativeID: style.id, name: style.name,

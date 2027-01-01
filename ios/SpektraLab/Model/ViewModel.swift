@@ -581,6 +581,25 @@ final class ViewModel: ObservableObject {
         return id
     }
 
+    /// File a finished composite from the double-exposure studio on the wall.
+    /// The bytes are the print itself, so the recipe is "无效果" (原片) and no
+    /// engine pass is scheduled.
+    @discardableResult
+    func addCompositePhoto(image: UIImage, name: String) async -> Bool {
+        guard let data = image.jpegData(compressionQuality: 0.94) else {
+            libraryMessage = "重曝合成为空，无法保存"
+            return false
+        }
+        do {
+            _ = try await addPhoto(data: data, name: name, typeHint: .jpeg)
+            libraryMessage = "重曝照片已保存到照片墙"
+            return true
+        } catch {
+            libraryMessage = "保存失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
     /// Decode and open one photograph in the editor's engine session. This is
     /// the old import path minus the library write: the photo already exists
     /// on the wall.
@@ -849,7 +868,7 @@ final class ViewModel: ObservableObject {
         saveClipboardRecipe(photo.recipe)
         libraryMessage = "已复制 \(filmName(for: photo.recipe.filmStock)) 配方"
         if let data = try? JSONEncoder().encode(photo.recipe) {
-            UIPasteboard.general.string = "spektralab-recipe:v1:" + data.base64EncodedString()
+            UIPasteboard.general.string = "TRED1:v1:" + data.base64EncodedString()
         }
     }
 
@@ -1612,7 +1631,7 @@ final class ViewModel: ObservableObject {
     /// A short shareable code carrying the look currently on the canvas.
     var recipeCode: String? {
         guard let data = try? JSONEncoder().encode(currentRecipe) else { return nil }
-        return "onephoto-recipe:v1:" + data.base64EncodedString()
+        return "TRED1:v1:" + data.base64EncodedString()
     }
 
     /// Adopt a recipe code from the clipboard as the wall's clipboard recipe.

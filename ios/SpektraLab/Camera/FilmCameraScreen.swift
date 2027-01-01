@@ -38,6 +38,12 @@ struct FilmCameraScreen: View {
     @State private var showLookSearch = false
     @State private var lookQuery = ""
     @State private var showLookLibrary = false
+    /// A Fotufilm silver stock selected on the shelf (its print is developed
+    /// by the mapped darkroom stock; this keeps the shelf highlight on it).
+    @State private var selectedFotu: String?
+    // M4: first-run spotlight guide over the rangefinder.
+    @State private var guideStep = 0
+    @State private var guideActive = false
 
     // Viewfinder chrome measurement, so the 3:4 card always fits the screen.
     @State private var topBarHeight: CGFloat = 42
@@ -85,6 +91,26 @@ struct FilmCameraScreen: View {
                         .background(chromeHeightReader { bottomDeckHeight = $0 })
                 }
                 overlayAlerts
+                if guideActive {
+                    CameraGuideOverlay(size: geo.size,
+                                       cardRect: CGRect(x: (geo.size.width - cardW) / 2,
+                                                        y: topBarHeight + 8,
+                                                        width: cardW, height: cardH),
+                                       shelfRect: CGRect(x: 12,
+                                                         y: geo.size.height - bottomDeckHeight,
+                                                         width: geo.size.width - 24,
+                                                         height: 104),
+                                       toolsRect: CGRect(x: 12,
+                                                         y: geo.size.height - bottomDeckHeight + 108,
+                                                         width: geo.size.width - 24,
+                                                         height: 54),
+                                       shutterRect: CGRect(x: geo.size.width / 2 - 50,
+                                                           y: geo.size.height - 128,
+                                                           width: 100, height: 100),
+                                       step: $guideStep,
+                                       onFinish: { finishGuide() })
+                        .transition(.opacity)
+                }
             }
         }
         .background(Color.black.ignoresSafeArea())
@@ -103,6 +129,9 @@ struct FilmCameraScreen: View {
             }
             camera.start()
             horizon.start()
+            if !UserDefaults.standard.bool(forKey: Self.guideSeenKey) {
+                guideActive = true
+            }
         }
         .onDisappear {
             bakeTask?.cancel()
@@ -893,6 +922,7 @@ struct FilmCameraScreen: View {
     private var currentLookID: String {
         if let styleID = camera.selectedStyleID { return "lut:\(styleID)" }
         if let drtID = camera.selectedDrtID { return "drt:\(drtID)" }
+        if let fotu = selectedFotu { return "fotufilm:\(fotu)" }
         return "spk:\(selectedFilm)"
     }
 
@@ -1112,7 +1142,9 @@ struct FilmCameraScreen: View {
 
     private var currentFilmName: String {
         if let item = lookStore.item(currentLookID) {
-            if item.engine == .film && previewCalibrating { return "\(item.name) · 校准中…" }
+            if (item.engine == .film || item.engine == .fotufilm) && previewCalibrating {
+                return "\(item.name) · 校准中…"
+            }
             return item.name
         }
         if let styleID = camera.selectedStyleID,
@@ -1393,18 +1425,32 @@ struct FilmCameraScreen: View {
         case .drt: selectDrt(item.nativeID)
         case .film: selectFilm(item.nativeID)
         case .style: selectStyle(item.nativeID)
+        case .fotufilm: selectFotufilm(item.nativeID)
         }
     }
 
     /// Choose a darkroom film stock; clears any custom LUT style / 直出 look.
     private func selectFilm(_ id: String) {
+        selectedFotu = nil
         selectedFilm = id
         lookStore.selectedLookID = "spk:\(id)"
         applyPreviewFilm(id)
     }
 
+    /// Choose one of the 47 Fotufilm silver stocks: the print (and the preview
+    /// cube) comes from the darkroom stock mapped to it, while the shelf keeps
+    /// the Fotufilm entry lit.
+    private func selectFotufilm(_ id: String) {
+        guard let fotu = FotufilmCatalog.stock(id) else { return }
+        selectedFotu = id
+        selectedFilm = fotu.spkStock
+        lookStore.selectedLookID = "fotufilm:\(id)"
+        applyPreviewFilm(fotu.spkStock)
+    }
+
     /// Choose one of the 33 OpenDRT direct looks.
     private func selectDrt(_ id: String) {
+        selectedFotu = nil
         bakeTask?.cancel()
         bakeTask = nil
         previewCalibrating = false
@@ -1414,6 +1460,7 @@ struct FilmCameraScreen: View {
 
     /// Choose one of the 22 custom LUT looks: original + style recipe.
     private func selectStyle(_ id: String) {
+        selectedFotu = nil
         bakeTask?.cancel()
         bakeTask = nil
         previewCalibrating = false
@@ -1486,6 +1533,13 @@ struct FilmCameraScreen: View {
             }
             previewCalibrating = false
         }
+    }
+
+    private static let guideSeenKey = "camera.guide.v1.seen"
+
+    private func finishGuide() {
+        UserDefaults.standard.set(true, forKey: Self.guideSeenKey)
+        withAnimation(.easeOut(duration: 0.2)) { guideActive = false }
     }
 
     private func showFocusReticle(at point: CGPoint) {
