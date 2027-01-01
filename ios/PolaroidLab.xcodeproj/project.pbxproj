@@ -1,0 +1,251 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		58416A1092B3092B5A72ABB2 /* Icon-60@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Icon-60@2x.png"; sourceTree = "<group>"; };
+		F002B9DA46D3B9CA0D90B6A2 /* Icon-60@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Icon-60@3x.png"; sourceTree = "<group>"; };
+		57DA88AB27E20294E7E2DB2B /* Icon-76.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Icon-76.png"; sourceTree = "<group>"; };
+		FE90D47074EA6737561D7A96 /* Icon-76@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Icon-76@2x.png"; sourceTree = "<group>"; };
+		021257C371C69532A9293DA0 /* Icon-83.5@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Icon-83.5@2x.png"; sourceTree = "<group>"; };
+		09C3D1527EE41AB144954431 /* LocalSiteServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LocalSiteServer.swift"; sourceTree = "<group>"; };
+		123F4AC490C0D298170CD1FA /* PolaroidLabApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PolaroidLabApp.swift"; sourceTree = "<group>"; };
+		215F5D781AD57BF8BF91DED9 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RootView.swift"; sourceTree = "<group>"; };
+		78ED8B27ABCE33CDF0411DDF /* SiteInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SiteInstaller.swift"; sourceTree = "<group>"; };
+		43012AE429A25E7E772AB470 /* WebShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WebShell.swift"; sourceTree = "<group>"; };
+		F887D09C1A77AA7CEB925CCC /* PolaroidLab */ = {
+			isa = PBXGroup;
+			children = (
+				58416A1092B3092B5A72ABB2 /* Icon-60@2x.png */,
+				F002B9DA46D3B9CA0D90B6A2 /* Icon-60@3x.png */,
+				57DA88AB27E20294E7E2DB2B /* Icon-76.png */,
+				FE90D47074EA6737561D7A96 /* Icon-76@2x.png */,
+				021257C371C69532A9293DA0 /* Icon-83.5@2x.png */,
+				09C3D1527EE41AB144954431 /* LocalSiteServer.swift */,
+				123F4AC490C0D298170CD1FA /* PolaroidLabApp.swift */,
+				215F5D781AD57BF8BF91DED9 /* RootView.swift */,
+				78ED8B27ABCE33CDF0411DDF /* SiteInstaller.swift */,
+				43012AE429A25E7E772AB470 /* WebShell.swift */
+			);
+			path = "PolaroidLab";
+			sourceTree = "<group>";
+		};
+		B6CDB6E5D160E013280D3C68 /* PolaroidLab.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PolaroidLab.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		00C45FD35CB0F9C5F764F070 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B6CDB6E5D160E013280D3C68 /* PolaroidLab.app */
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		ADCF10F76EBF2A74473E9DC4 /* Main */ = {
+			isa = PBXGroup;
+			children = (
+				F887D09C1A77AA7CEB925CCC /* PolaroidLab */,
+				00C45FD35CB0F9C5F764F070 /* Products */
+			);
+			sourceTree = "<group>";
+		};
+		3C7CE29F491214C5C6BDB02D /* LocalSiteServer.swift */ = {isa = PBXBuildFile; fileRef = 09C3D1527EE41AB144954431; };
+		FCFC4CF27AE0290CD6CEB918 /* PolaroidLabApp.swift */ = {isa = PBXBuildFile; fileRef = 123F4AC490C0D298170CD1FA; };
+		99329680C74DC9940D270F1A /* RootView.swift */ = {isa = PBXBuildFile; fileRef = 215F5D781AD57BF8BF91DED9; };
+		9BDD2258F5DE1731A91F978B /* SiteInstaller.swift */ = {isa = PBXBuildFile; fileRef = 78ED8B27ABCE33CDF0411DDF; };
+		2CAFACA08F94FB16BE87B9BA /* WebShell.swift */ = {isa = PBXBuildFile; fileRef = 43012AE429A25E7E772AB470; };
+		1722E752075D3408D12744B9 /* sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3C7CE29F491214C5C6BDB02D /* LocalSiteServer.swift */,
+				FCFC4CF27AE0290CD6CEB918 /* PolaroidLabApp.swift */,
+				99329680C74DC9940D270F1A /* RootView.swift */,
+				9BDD2258F5DE1731A91F978B /* SiteInstaller.swift */,
+				2CAFACA08F94FB16BE87B9BA /* WebShell.swift */
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		12910A5B669C0598E63429D0 /* frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BDE9678563A8DA0DDBF1ECC6 /* Icon-60@2x.png */ = {isa = PBXBuildFile; fileRef = 58416A1092B3092B5A72ABB2; };
+		DF6BBE12156F22ACEFB9BE93 /* Icon-60@3x.png */ = {isa = PBXBuildFile; fileRef = F002B9DA46D3B9CA0D90B6A2; };
+		8398097BD2A3EE8FF3D5CDF9 /* Icon-76.png */ = {isa = PBXBuildFile; fileRef = 57DA88AB27E20294E7E2DB2B; };
+		F722EA8D5D432AA8436F6F3A /* Icon-76@2x.png */ = {isa = PBXBuildFile; fileRef = FE90D47074EA6737561D7A96; };
+		65A6CEBBD7B8E5465176FA6D /* Icon-83.5@2x.png */ = {isa = PBXBuildFile; fileRef = 021257C371C69532A9293DA0; };
+		AE8A919FCA364D48F25280EE /* resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BDE9678563A8DA0DDBF1ECC6 /* Icon-60@2x.png */,
+				DF6BBE12156F22ACEFB9BE93 /* Icon-60@3x.png */,
+				8398097BD2A3EE8FF3D5CDF9 /* Icon-76.png */,
+				F722EA8D5D432AA8436F6F3A /* Icon-76@2x.png */,
+				65A6CEBBD7B8E5465176FA6D /* Icon-83.5@2x.png */
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		112DB64EE5DD2663C7F9CA6C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_BITCODE = NO;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_ENABLE_CFBUNDLEICONS_MERGE = NO;
+				INFOPLIST_FILE = PolaroidLab/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0.0;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.onephoto.polaroid;
+				PRODUCT_NAME = PolaroidLab;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1";
+			};
+			name = Debug;
+		};
+		1DD7FB0A527F4C0E67C68D57 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_ENABLE_CFBUNDLEICONS_MERGE = NO;
+				INFOPLIST_FILE = PolaroidLab/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0.0;
+				ONLY_ACTIVE_ARCH = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = com.onephoto.polaroid;
+				PRODUCT_NAME = PolaroidLab;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1";
+			};
+			name = Release;
+		};
+		D28A2B497FA98060CD1B56AC /* Target configuration list */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				112DB64EE5DD2663C7F9CA6C /* Debug */,
+				1DD7FB0A527F4C0E67C68D57 /* Release */
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		855D4B0C75ECD556474FD8F5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		4E74312DBBD620AE1CB5D771 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		3D29D9F3A882C4202964FB56 /* Project configuration list */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				855D4B0C75ECD556474FD8F5 /* Debug */,
+				4E74312DBBD620AE1CB5D771 /* Release */
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		29C7B681C8D62CBAC94D51C0 /* PolaroidLab */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D28A2B497FA98060CD1B56AC;
+			buildPhases = (
+				1722E752075D3408D12744B9 /* Sources */,
+				12910A5B669C0598E63429D0 /* Frameworks */,
+				AE8A919FCA364D48F25280EE /* Resources */
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PolaroidLab;
+			productName = PolaroidLab;
+			productReference = B6CDB6E5D160E013280D3C68 /* PolaroidLab.app */;
+			productType = "com.apple.product-type.application";
+		};
+		98F54143AB4E86B28C3AFEE0 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 3D29D9F3A882C4202964FB56;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base
+			);
+			mainGroup = ADCF10F76EBF2A74473E9DC4;
+			productRefGroup = 00C45FD35CB0F9C5F764F070;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				29C7B681C8D62CBAC94D51C0 /* PolaroidLab */
+			);
+		};
+	};
+	rootObject = 98F54143AB4E86B28C3AFEE0 /* Project object */;
+}

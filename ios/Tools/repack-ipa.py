@@ -61,8 +61,15 @@ def clean_info_plist(raw: bytes) -> bytes:
     # is processed and leaves only CFBundleIconName; this puts the file list
     # back. With the PNG at the bundle root, iOS resolves it from there.
     primary = parsed.setdefault("CFBundleIcons", {}).setdefault("CFBundlePrimaryIcon", {})
-    primary.setdefault("CFBundleIconFiles", ["AppIcon60x60"])
-    primary.setdefault("CFBundleIconName", "AppIcon")
+    if "CFBundleIconFiles" in primary:
+        # A hand-written plist with root-level PNG icons: leave it as is so no
+        # dangling asset-catalog name (AppIcon) is added.
+        pass
+    elif "CFBundleIconName" in primary:
+        primary["CFBundleIconFiles"] = ["AppIcon60x60"]
+    else:
+        primary["CFBundleIconFiles"] = ["AppIcon60x60"]
+        primary["CFBundleIconName"] = "AppIcon"
     # `fmt=FMT_XML` keeps it text, which is what the reference ships and what
     # every installer reads without complaint.
     return plistlib.dumps(parsed, fmt=plistlib.FMT_XML)
