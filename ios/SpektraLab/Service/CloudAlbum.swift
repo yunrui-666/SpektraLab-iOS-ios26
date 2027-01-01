@@ -473,10 +473,9 @@ final class CloudAlbumService: ObservableObject {
         options.isNetworkAccessAllowed = true
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let box = ResourceWriteBox(continuation)
-            let id = PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
                 box.finish(error)
             }
-            box.setRequest(id)
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
                 box.timeout()
             }
@@ -520,20 +519,10 @@ final class CloudAlbumService: ObservableObject {
 private final class ResourceWriteBox: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?
-    private var requestID: PHAssetResourceDataRequestID?
-    private var timedOut = false
     private var done = false
 
     init(_ continuation: CheckedContinuation<Void, Error>) {
         self.continuation = continuation
-    }
-
-    func setRequest(_ id: PHAssetResourceDataRequestID) {
-        lock.lock()
-        requestID = id
-        let cancelNow = timedOut && !done
-        lock.unlock()
-        if cancelNow { PHAssetResourceManager.default().cancelDataRequest(id) }
     }
 
     func finish(_ error: Error?) {
@@ -548,14 +537,11 @@ private final class ResourceWriteBox: @unchecked Sendable {
 
     func timeout() {
         lock.lock()
-        if done || timedOut { lock.unlock(); return }
-        timedOut = true
+        if done { lock.unlock(); return }
         done = true
         let c = continuation
-        let id = requestID
         continuation = nil
         lock.unlock()
-        if let id { PHAssetResourceManager.default().cancelDataRequest(id) }
         c?.resume(throwing: CloudAlbumError.readTimeout)
     }
 }
