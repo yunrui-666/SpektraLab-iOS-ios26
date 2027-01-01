@@ -269,14 +269,6 @@ struct FilmCameraScreen: View {
                             .frame(height: 26)
                             .background(Color.black.opacity(0.42), in: Capsule())
                         Spacer(minLength: 0)
-                        if camera.focusLocked {
-                            Text("AE/AF 锁定")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(amber)
-                                .padding(.horizontal, 8)
-                                .frame(height: 24)
-                                .background(Color.black.opacity(0.42), in: Capsule())
-                        }
                     }
                     .padding(10)
                 }
