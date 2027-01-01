@@ -47,15 +47,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-concurrency:
-  group: build-ios-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
   ipa:
-    # The app targets iOS 27 and uses the iOS 27 SDK's Swift concurrency
-    # annotations. macos-15 currently defaults to Xcode 16.4 / iOS 18.5,
-    # which cannot compile this target even when the source builds locally.
-    runs-on: xcode-27
+    # Fork build for iOS 26: macos-15 image carries Xcode 26.0.1-26.3 (iOS 26
+    # SDK); the deployment target is 26.0 so the IPA installs on iOS 26.
+    runs-on: macos-26
     timeout-minutes: 45
     # The rolling release at the end of the job is written with the workflow's
     # own token, and `contents: write` is what lets it create one; a
@@ -81,22 +77,31 @@ jobs:
       HAVE_PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME != '' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Select Xcode 27.2
+      - name: Select Xcode 26.x
         run: |
           set -euo pipefail
-          # The macOS runner image changes without notice: one allocation has
-          # Xcode_27.2_Release_Candidate.app, the next only has Xcode.app.
-          # Select by the SDK the build actually needs, not by a fixed path.
-          for candidate in /Applications/Xcode_27.2*.app /Applications/Xcode.app /Applications/Xcode*.app; do
+          best=""
+          best_sdk=""
+          for candidate in /Applications/Xcode_26*.app; do
             [ -d "$candidate/Contents/Developer" ] || continue
             sudo xcode-select -s "$candidate/Contents/Developer"
-            if [ "$(xcrun -sdk iphoneos --show-sdk-version 2>/dev/null || true)" = "27.2" ]; then
-              echo "using $candidate"
-              xcodebuild -version
-              exit 0
-            fi
+            sdk="$(xcrun -sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+            case "$sdk" in
+              26.*)
+                if [ -z "$best_sdk" ] || [ "$(printf '%s\n%s\n' "$best_sdk" "$sdk" | sort -V | tail -1)" = "$sdk" ]; then
+                  best="$candidate"
+                  best_sdk="$sdk"
+                fi
+                ;;
+            esac
           done
-          echo "error: no installed Xcode provides the iOS 27.2 SDK" >&2
+          if [ -n "$best" ]; then
+            sudo xcode-select -s "$best/Contents/Developer"
+            echo "using $best (iOS SDK $best_sdk)"
+            xcodebuild -version
+            exit 0
+          fi
+          echo "error: no installed Xcode provides an iOS 26 SDK" >&2
           ls -1 /Applications | grep '^Xcode' || true
           exit 1
       # The engine is upstream's, and it is not in this repository: this one
@@ -617,3 +622,18 @@ jobs:
           name: build-log
           path: build/*.log
           if-no-files-found: ignore
+# build trigger: camera v3
+
+# build trigger: v5 engine-baked preview LUT
+
+# build trigger: v5b engine-baked LUT
+
+# build trigger: v6 cloud features
+
+# build trigger: v6 cloud features
+
+# build trigger: v7 hide cloud-album card
+
+# build trigger: v7b hide cloud card retry2
+
+# build trigger: v8 photo permission string
