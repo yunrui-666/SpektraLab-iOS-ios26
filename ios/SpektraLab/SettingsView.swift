@@ -14,7 +14,6 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var device = DeviceReport.shared
     @ObservedObject private var updates = UpdateChecker.shared
-    @ObservedObject private var cloud = CloudAlbumService.shared
 
     @State private var checking = false
     @State private var checkOutcome: UpdateOutcome?
@@ -29,7 +28,6 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     header
-                    cloudCard
                     updateCard
                     diagnosticsCard
                     feedbackCard
@@ -72,43 +70,6 @@ struct SettingsView: View {
             .accessibilityLabel("关闭设置")
         }
         .padding(.bottom, 4)
-    }
-
-    // MARK: - cloud album
-
-    private var cloudCard: some View {
-        card("云相册同步", symbol: "icloud.and.arrow.up") {
-            HStack(spacing: 8) {
-                Text(cloud.statusLine)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.labCream.opacity(0.88))
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                if cloud.isSyncing {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(Color.labCream)
-                }
-            }
-            if cloud.uploadedThisPass > 0 || cloud.lastSyncDate != nil {
-                HStack(spacing: 6) {
-                    if cloud.uploadedThisPass > 0 {
-                        Text("本轮已上传 \(cloud.uploadedThisPass) 项")
-                    }
-                    if let d = cloud.lastSyncDate {
-                        Text("上次同步 \(d.formatted(date: .omitted, time: .shortened))")
-                    }
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            }
-            HStack(spacing: 10) {
-                pillButton("立即同步", symbol: "arrow.clockwise", busy: cloud.isSyncing) {
-                    cloud.syncNow()
-                }
-            }
-            note("自动上传照片与视频（视频 10MB–1GB），按拍摄时间从新到旧，仅在 Wi‑Fi 下进行；请保持 App 在前台，切到后台会被系统暂停。")
-        }
     }
 
     // MARK: - updates
